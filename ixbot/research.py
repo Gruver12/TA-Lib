@@ -53,7 +53,7 @@ def evaluate(pool, symbols, tf, months, cfg_dict, split, perm=0) -> dict:
                     "avg_R": round(t["r"].mean(), 3), "total_R": round(t["r"].sum(), 1),
                     "avg_R_ohne_Top2": round(t["r"].sort_values().iloc[:-2].mean(), 3)
                     if len(t) > 2 else float("nan")})
-    return out
+    return {k: float(v) if isinstance(v, np.floating) else v for k, v in out.items()}
 
 
 def main() -> None:
