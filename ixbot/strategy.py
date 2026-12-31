@@ -40,6 +40,14 @@ def compute_features(df: pd.DataFrame, cfg: Config,
         f["daily_dir"] = ind.daily_direction(f, cfg.st_period, cfg.st_mult, daily)
     else:
         f["daily_dir"] = 0
+    # Multi-Timeframe: alle Zusatz-Zeitrahmen muessen in Handelsrichtung zeigen.
+    # mtf_dir = +1 (alle bullisch), -1 (alle baerisch), sonst 0 (uneinig -> kein Trade)
+    rules = [r.strip() for r in cfg.mtf.split(",") if r.strip()]
+    if rules:
+        dirs = np.column_stack([ind.htf_direction(f, r, cfg.st_period, cfg.st_mult) for r in rules])
+        f["mtf_dir"] = np.where((dirs > 0).all(axis=1), 1, np.where((dirs < 0).all(axis=1), -1, 0))
+    else:
+        f["mtf_dir"] = 2  # 2 = Filter aus
     # "nah an SuperTrend": Kerze kam im laufenden Trend bis auf pullback_atr an die Linie
     pb = cfg.pullback_atr * f["atr"]
     near_l = (f["st_dir"] == 1) & (f["low"] <= f["st_line"] + pb)
@@ -56,6 +64,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     hm, e2 = f["hma"].to_numpy(), f["ema_m2"].to_numpy()
     mhi, mlo = f["major_hi"].to_numpy(), f["major_lo"].to_numpy()
     rp, mf, dd = f["range_pct"].to_numpy(), f["mf"].to_numpy(), f["daily_dir"].to_numpy()
+    mt = f["mtf_dir"].to_numpy()
     tl, ts = f["touch_l"].to_numpy(), f["touch_s"].to_numpy()
     h, l = f["high"].to_numpy(), f["low"].to_numpy()
     use_hull = cfg.trigger in ("hull", "either")
@@ -90,7 +99,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
                    or (use_bounce and c[i] < l[i - 1] and c[i - 1] >= l[i - 2]))
 
         if (cfg.allow_long and trig_up and c[i] > e2[i] and sd[i] == 1
-                and dd[i] >= 0
+                and dd[i] >= 0 and mt[i] in (1, 2)
                 and tl[i]
                 and c[i] - st[i] <= cfg.max_entry_dist_atr * a
                 and rp[i] <= cfg.range_max
@@ -110,7 +119,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
                 sig[i], kind[i], stop[i] = 1, k, s
 
         elif (cfg.allow_short and trig_dn and c[i] < e2[i] and sd[i] == -1
-                and dd[i] <= 0
+                and dd[i] <= 0 and mt[i] in (-1, 2)
                 and ts[i]
                 and st[i] - c[i] <= cfg.max_entry_dist_atr * a
                 and rp[i] >= 100 - cfg.range_max

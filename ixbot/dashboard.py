@@ -135,6 +135,15 @@ class Controller:
                 r[k] = float(r[k])
         return rows
 
+    def _curve(self, limit: int = 1500) -> list[list]:
+        path = os.path.splitext(self.state_file)[0] + "_equity.csv"
+        if not os.path.exists(path):
+            return []
+        with open(path, newline="") as fh:
+            rows = [[r["time"], float(r["equity"])] for r in csv.DictReader(fh)]
+        thin = rows[::max(1, len(rows) // limit)]  # lange Verlaeufe ausduennen
+        return thin if not rows or thin[-1] is rows[-1] else thin + rows[-1:]
+
     def _saved_state(self) -> dict:
         if os.path.exists(self.state_file):
             with open(self.state_file) as fh:
@@ -167,7 +176,8 @@ class Controller:
             "timeframes": TIMEFRAMES, "presets": list(PRESETS),
             "equity": equity, "start_equity": start,
             "last_check": self.last_check, "next_check": self.next_check if self.running else 0,
-            "positions": positions, "trades": trades,
+            "positions": positions, "trades": trades, "curve": self._curve(),
+            "open_pnl": sum(p["open_pnl"] or 0.0 for p in positions),
             "stats": {"count": len(trades),
                       "win_rate": 100 * wins / len(trades) if trades else None,
                       "avg_r": sum(t["r"] for t in trades) / len(trades) if trades else None},

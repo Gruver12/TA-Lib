@@ -89,14 +89,14 @@ pre { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 ui-monospace,
   <div id="errbox" class="card notice" hidden><b>Fehler:</b> <span id="errtext"></span></div>
 
   <div class="tiles">
-    <div class="tile"><div class="k">Kontostand</div><div class="v" id="t-eq">–</div></div>
+    <div class="tile"><div class="k">Kontostand (inkl. offener Positionen)</div><div class="v" id="t-eq">–</div></div>
     <div class="tile"><div class="k">Gewinn / Verlust</div><div class="v" id="t-pnl">–</div><div class="k" id="t-pnlpct"></div></div>
   </div>
 
   <div class="card">
-    <h2>Kontostand nach jedem abgeschlossenen Trade</h2>
+    <h2>Kontostand im Verlauf (inkl. offener Positionen)</h2>
     <div id="chartwrap"><svg id="chart" role="img" aria-label="Verlauf des Kontostands"></svg><div id="tip"></div></div>
-    <div id="chartempty" class="empty" hidden>Noch keine abgeschlossenen Trades – die Kurve erscheint nach dem ersten.</div>
+    <div id="chartempty" class="empty" hidden>Die Kurve erscheint nach der zweiten Prüfung (nach etwa einer Stunde).</div>
   </div>
 
   <div class="card">
@@ -150,8 +150,8 @@ function render(s) {
   $("when").textContent = s.running && s.next_check ? `Letzte Prüfung ${t(s.last_check)} · nächste ${t(s.next_check)}` : "";
 
   $("coins").textContent = s.settings.symbols.length + " Coins · " + s.settings.timeframe;
-  const pnl = s.equity - s.start_equity;
-  $("t-eq").textContent = money(s.equity);
+  const total = s.equity + s.open_pnl, pnl = total - s.start_equity;
+  $("t-eq").textContent = money(total);
   $("t-pnl").textContent = signed(pnl); $("t-pnl").className = "v " + cls(pnl);
   $("t-pnlpct").textContent = signed(100 * pnl / s.start_equity) + " % seit Start (" + money(s.start_equity) + ")";
   table($("pos"),
@@ -170,17 +170,15 @@ function svg(tag, attrs) {
   return e;
 }
 function drawChart(s) {
-  const el = $("chart"), has = s.trades.length > 0;
+  const el = $("chart"), has = s.curve.length > 1;
   $("chartwrap").hidden = !has; $("chartempty").hidden = has;
   el.replaceChildren(); chartPts = [];
   if (!has) return;
   const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
   const W = el.clientWidth, H = el.clientHeight, m = { l: 64, r: 16, t: 10, b: 24 };
-  const T = x => new Date(String(x).replace(" ", "T")).getTime();
-  const pts = [{ x: T(s.trades[0].entry_time), y: s.start_equity, trade: null }]
-    .concat(s.trades.map(t => ({ x: T(t.exit_time), y: t.equity, trade: t })));
-  let x0 = pts[0].x, x1 = Math.max(pts[pts.length - 1].x, x0 + 3600e3);
-  let y0 = Math.min(...pts.map(p => p.y)), y1 = Math.max(...pts.map(p => p.y));
+  const pts = s.curve.map(c => ({ x: new Date(c[0]).getTime(), y: c[1] }));
+  const x0 = pts[0].x, x1 = Math.max(pts[pts.length - 1].x, x0 + 3600e3);
+  let y0 = Math.min(s.start_equity, ...pts.map(p => p.y)), y1 = Math.max(s.start_equity, ...pts.map(p => p.y));
   const pad = Math.max((y1 - y0) * 0.12, s.start_equity * 0.002); y0 -= pad; y1 += pad;
   const X = x => m.l + (x - x0) / (x1 - x0) * (W - m.l - m.r), Y = y => H - m.b - (y - y0) / (y1 - y0) * (H - m.t - m.b);
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(st => (y1 - y0) / st <= 5) || 10000;
@@ -189,17 +187,16 @@ function drawChart(s) {
     const tx = svg("text", { x: m.l - 8, y: Y(g) + 4, "text-anchor": "end", "font-size": 11, fill: v("--text-secondary") });
     tx.textContent = nf(0).format(g); el.appendChild(tx);
   }
+  const short = x1 - x0 < 3 * 86400e3;
   for (const [x, anchor] of [[x0, "start"], [x1, "end"]]) {
     const tx = svg("text", { x: X(x), y: H - 6, "text-anchor": anchor, "font-size": 11, fill: v("--text-secondary") });
-    tx.textContent = new Date(x).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit" }); el.appendChild(tx);
+    tx.textContent = new Date(x).toLocaleString("de-DE", short ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
+      : { day: "2-digit", month: "2-digit", year: "2-digit" }); el.appendChild(tx);
   }
   // Startkapital als Bezugslinie
   el.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: Y(s.start_equity), y2: Y(s.start_equity),
     stroke: v("--text-secondary"), "stroke-width": 1, "stroke-dasharray": "3 4" }));
-  // Treppenlinie: der Kontostand aendert sich nur beim Schliessen eines Trades
-  let d = `M${X(pts[0].x)},${Y(pts[0].y)}`;
-  for (let i = 1; i < pts.length; i++) d += `H${X(pts[i].x)}V${Y(pts[i].y)}`;
-  d += `H${X(x1)}`;
+  const d = pts.map((p, i) => (i ? "L" : "M") + X(p.x).toFixed(1) + "," + Y(p.y).toFixed(1)).join("");
   el.appendChild(svg("path", { d, fill: "none", stroke: v("--series-1"), "stroke-width": 2, "stroke-linejoin": "round" }));
   const cross = svg("line", { y1: m.t, y2: H - m.b, stroke: v("--text-secondary"), "stroke-width": 1, visibility: "hidden" });
   const mark = svg("circle", { r: 5, fill: v("--series-1"), stroke: v("--surface-1"), "stroke-width": 2, visibility: "hidden" });
@@ -207,14 +204,14 @@ function drawChart(s) {
   chartPts = pts.map(p => ({ ...p, px: X(p.x), py: Y(p.y) }));
   el.onmousemove = ev => {
     const r = el.getBoundingClientRect(), mx = ev.clientX - r.left;
-    let p = chartPts[0]; for (const q of chartPts) if (q.px <= mx) p = q;
+    let p = chartPts[0]; for (const q of chartPts) if (Math.abs(q.px - mx) < Math.abs(p.px - mx)) p = q;
     cross.setAttribute("x1", p.px); cross.setAttribute("x2", p.px); cross.setAttribute("visibility", "visible");
     mark.setAttribute("cx", p.px); mark.setAttribute("cy", p.py); mark.setAttribute("visibility", "visible");
     const tip = $("tip"); tip.replaceChildren();
     const b = document.createElement("b"); b.textContent = money(p.y); tip.appendChild(b);
     const add = t => { const e = document.createElement("span"); e.className = "sub"; e.textContent = t; tip.appendChild(e); };
     add(new Date(p.x).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }));
-    add(p.trade ? `${p.trade.symbol} ${SIDE[p.trade.side]}: ${signed(p.trade.pnl)} (${signed(p.trade.r)} R)` : "Startkapital");
+    add(signed(p.y - s.start_equity) + " seit Start");
     tip.style.display = "block";
     const left = Math.min(Math.max(p.px + 12, 0), W - tip.offsetWidth - 4);
     tip.style.left = left + "px"; tip.style.top = Math.max(p.py - tip.offsetHeight - 10, 0) + "px";

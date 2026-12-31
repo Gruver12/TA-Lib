@@ -39,6 +39,7 @@ class PaperBot:
                  state_file: str, trades_file: str):
         self.ex, self.symbols, self.tf, self.cfg = ex, symbols, timeframe, cfg
         self.state_file, self.trades_file = state_file, trades_file
+        self.equity_file = os.path.splitext(state_file)[0] + "_equity.csv"
         self.acc = Account(equity=equity)
         self.engines = {s: Engine(cfg, self.acc, s) for s in symbols}
         self.last_bar: dict[str, int] = {}
@@ -104,6 +105,26 @@ class PaperBot:
                 log(m)
             self._flush_trades()
             self._save()
+        self._snapshot()
+
+    def open_pnl(self) -> float:
+        """Unrealisierter Gewinn/Verlust aller offenen Positionen zum letzten Kurs."""
+        total = 0.0
+        for sym, eng in self.engines.items():
+            p, px = eng.pos, self.last_price.get(sym)
+            if p and px:
+                total += p.side * (px - p.entry) * p.qty
+        return total
+
+    def _snapshot(self) -> None:
+        """Kontostand inkl. offener Positionen fuer die Verlaufskurve festhalten."""
+        new = not os.path.exists(self.equity_file)
+        with open(self.equity_file, "a", newline="") as fh:
+            w = csv.writer(fh)
+            if new:
+                w.writerow(["time", "equity"])
+            w.writerow([datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        round(self.acc.equity + self.open_pnl(), 2)])
 
     def status(self) -> str:
         parts = [f"Konto {self.acc.equity:.2f}"]

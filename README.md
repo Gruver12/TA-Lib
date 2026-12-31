@@ -46,6 +46,9 @@ Programme also nicht gleichzeitig laufen lassen. Der Bot läuft nur, solange die
 läuft; das Browserfenster darf geschlossen werden. Ist die Börse nicht erreichbar, versucht er
 es von selbst erneut.
 
+Die Kurve zeigt den Kontostand inklusive offener Positionen und wird bei jeder Prüfung (einmal
+pro Kerze) fortgeschrieben; der Verlauf liegt in `paper_state_equity.csv`.
+
 ## Backtest
 
 ```bash
@@ -77,6 +80,12 @@ Einstiegsarten: **full** = erster Retrace nach Kreuzen von EMA800 und EMA1600,
 
 Alle Werte stehen in `ixbot/config.py` und lassen sich per JSON überschreiben
 (`--config meine.json`, z. B. `{"trade_late": false, "risk_pct": 0.5}`).
+
+Zusätzliche Trend-Zeitrahmen (Multi-Timeframe) lassen sich mit `"mtf": "4h"` oder
+`"mtf": "2h,4h"` zuschalten: Dann wird nur gehandelt, wenn der SuperTrend auf allen genannten
+Zeitrahmen in Handelsrichtung zeigt. Standard ist aus – im Test (20 Coins, 24 Monate Training)
+fielen dadurch rund 30 % der Trades weg, das Ergebnis je Trade blieb aber gleich (−0,06 R
+statt −0,07 R). Der Tagesfilter ist unabhängig davon immer aktiv.
 
 Nicht umgesetzt, weil das Guidebook dafür keine eindeutigen Regeln nennt: Order Blocks, FVGs,
 Vector Candles, Divergenzen, Screener/Terminal, Gegen-Trend-Signale (White/Gray), Nachkaufen.
