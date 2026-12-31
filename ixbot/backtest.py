@@ -28,7 +28,8 @@ def run_backtest(df: pd.DataFrame, cfg: Config, equity: float = 10_000.0,
         row = dict(zip(ROW_COLS, arr[i]))
         eng.fill_pending(idx[i], row["open"])
         eng.on_bar(idx[i], row)
-        curve[i] = acc.equity
+        p = eng.pos  # offene Position zum Schlusskurs mitbewerten
+        curve[i] = acc.equity + (p.side * (row["close"] - p.entry) * p.qty - p.entry_fee if p else 0.0)
     trades = pd.DataFrame(acc.trades)
     return trades, pd.Series(curve, index=idx)[first:]
 

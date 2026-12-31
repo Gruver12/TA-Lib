@@ -65,26 +65,56 @@ Alle Werte stehen in `ixbot/config.py` und lassen sich per JSON überschreiben
 Nicht umgesetzt, weil das Guidebook dafür keine eindeutigen Regeln nennt: Order Blocks, FVGs,
 Vector Candles, Divergenzen, Screener/Terminal, Gegen-Trend-Signale (White/Gray), Nachkaufen.
 
-## Was der Backtest zeigt
+## Was die Daten zeigen
 
-8 Coins (BTC, ETH, SOL, BNB, XRP, DOGE, AVAX, LINK), 18 Monate Binance-Spot-Kerzen,
-0,05 % Gebühr + 0,02 % Slippage pro Seite. Die Regeln wurden auf den ersten 12 Monaten
-festgelegt und danach unverändert auf den letzten 6 Monaten geprüft.
+Grundlage: 20 Coins (BTC, ETH, SOL, BNB, XRP, DOGE, AVAX, LINK, ADA, DOT, LTC, ATOM, NEAR,
+UNI, AAVE, TRX, BCH, ETC, FIL, INJ), 36 Monate Binance-Stundenkerzen (Dez 2023 – Nov 2026),
+0,05 % Gebühr + 0,02 % Slippage pro Seite. Die ersten 24 Monate sind Training (dort wurden
+rund 60 Regelvarianten verglichen), die letzten 12 Monate sind der Blindtest.
 
-| Zeitrahmen | Zeitraum | Trades | Trefferquote | Ø Ergebnis je Trade |
-|---|---|---|---|---|
-| 1h | erste 12 Monate | 166 | 42 % | +0,16 R |
-| 1h | letzte 6 Monate (ungesehen) | 96 | 32 % | +0,13 R |
-| 15m | erste 12 Monate | 727 | 33 % | −0,13 R |
-| 15m | letzte 6 Monate (ungesehen) | 420 | 33 % | −0,16 R |
+Zwei Regelversionen:
 
-- **15m ist nach Kosten negativ.** Ohne Gebühren wäre es knapp positiv (+0,05 R); die engen
-  Stops machen die Gebühren zu einem großen Teil des Risikos.
-- **1h ist leicht positiv, aber nicht belastbar.** Im ungesehenen Zeitraum stammt der gesamte
-  Gewinn aus 8 Full-Swing-Trades; die 80 Late-Entries waren zusammen negativ (−0,11 R).
-  Bei 96 Trades ist das statistisch nicht von Zufall zu unterscheiden.
+- **Standard (v1):** Long und Short, alle drei Einstiegsarten, Take-Profit und Absichern.
+- **Trend-Long (v2, `configs/v2_trend_long.json`):** nur Long, keine Late-Entries, kein
+  Take-Profit, kein Absichern – Ausstieg nur per Stop oder Bruch der EMA800/1600.
 
-Deshalb ist 1h der Standard, und deshalb erst Paper-Trading.
+| Version | Zeitraum | Trades | Treffer | Ø je Trade | Ø ohne die 2 besten Trades | Coins im Plus | Sharpe |
+|---|---|---|---|---|---|---|---|
+| v1 | Training | 1097 | 33 % | −0,07 R | −0,11 R | 6/20 | −0,42 |
+| v1 | Blindtest | 535 | 37 % | +0,12 R | +0,07 R | 16/20 | +1,22 |
+| v2 | Training | 159 | 18 % | +1,05 R | −0,08 R | 6/20 | +0,81 |
+| v2 | Blindtest | 63 | 18 % | +0,22 R | −0,35 R | 8/20 | +0,31 |
+
+Sharpe = Kennzahl des gleichgewichteten Portfolios aus allen 20 Coins.
+
+**Permutationstest** (150 Durchläufe, alle 36 Monate): Auf gemischten Kursen mit gleicher
+Drift und Schwankung verlieren beide Versionen (Median v1 −3,0 %, v2 −0,6 % je Coin). Auf den
+echten Kursen liegen sie darüber (v1 +0,7 %, p = 0,046; v2 +8,3 %, p = 0,033).
+
+Was daraus folgt:
+
+- **Die Regeln fangen echte Trendstruktur ein**, aber der Vorteil ist klein. v1 landet über
+  drei Jahre nach Kosten ungefähr bei null.
+- **Das Ergebnis hängt stark von der Marktphase ab.** Im Bullenmarkt (Training) verloren die
+  Shorts, im schwachen Blindtest-Jahr (Buy & Hold dort klar negativ) verdienten sie. Deshalb
+  schnitt v1 im Blindtest besser ab als v2 – umgekehrt wie im Training.
+- **v2 lebt von wenigen Ausnahme-Trades.** Zwei Trades (XRP, DOGE) liefern mehr als den
+  gesamten Gewinn; ohne sie ist der Schnitt negativ. Das ist typisch für Trendfolge, aber
+  nichts, worauf man sich in einem einzelnen Jahr verlassen kann.
+- **Einstiegs-Feintuning bringt nichts Messbares.** Trigger, Abstände, SuperTrend-Parameter
+  und Filter verschieben das Ergebnis nur im Rauschen. 15-Minuten-Kerzen sind nach Kosten
+  negativ.
+- Die p-Werte sind nicht für die vielen verglichenen Varianten korrigiert, und v2 wurde auf
+  zwei Dritteln desselben Zeitraums ausgewählt – sie sind also eher zu optimistisch.
+
+Fazit: Keine der beiden Versionen hat einen Vorteil, der echtes Geld rechtfertigt. Zum
+Beobachten im Paper-Trading taugen beide; Standard bleibt v1 auf 1h.
+
+Nachrechnen:
+
+```bash
+python -m ixbot.research --months 36 --configs configs/v2_trend_long.json --perms 150
+```
 
 ## Tests
 

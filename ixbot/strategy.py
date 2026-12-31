@@ -69,6 +69,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     side = 0                 # +1 ueber beiden Majors, -1 unter beiden
     first_long = first_short = False
     buf = cfg.stop_buffer_atr
+    ok = {1: True, 2: cfg.trade_swing, 3: cfg.trade_late}
 
     for i in range(2, n):
         if np.isnan(mhi[i]) or np.isnan(atr_[i]):
@@ -105,7 +106,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
                 first_long = False
             s = st[i] - buf * a if k == 3 else min(st[i], mlo[i]) - buf * a
             s = min(s, c[i] - cfg.min_stop_atr * a)
-            if (k != 3 or cfg.trade_late) and 0 < c[i] - s <= cfg.max_stop_atr * a:
+            if ok[k] and 0 < c[i] - s <= cfg.max_stop_atr * a:
                 sig[i], kind[i], stop[i] = 1, k, s
 
         elif (cfg.allow_short and trig_dn and c[i] < e2[i] and sd[i] == -1
@@ -125,7 +126,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
                 first_short = False
             s = st[i] + buf * a if k == 3 else max(st[i], mhi[i]) + buf * a
             s = max(s, c[i] + cfg.min_stop_atr * a)
-            if (k != 3 or cfg.trade_late) and 0 < s - c[i] <= cfg.max_stop_atr * a:
+            if ok[k] and 0 < s - c[i] <= cfg.max_stop_atr * a:
                 sig[i], kind[i], stop[i] = -1, k, s
 
     f["sig"], f["kind"], f["sig_stop"] = sig, kind, stop

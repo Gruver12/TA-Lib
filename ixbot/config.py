@@ -31,6 +31,7 @@ class Config:
     use_daily_filter: bool = True   # "Nie gegen den Daily-Dot handeln"
     use_moneyflow: bool = True      # MoneyFlow muss stuetzen (>0 oder drehend)
     swing_atr: float = 3.0          # Naehe zu EMA800/1600 fuer "Swing Retrace"
+    trade_swing: bool = True        # Swing-Retraces nahe EMA800/1600 handeln
     trade_late: bool = True         # Late-Trend-Entries handeln (kleiner, harter ST-Exit)
 
     # --- Risiko & Management (Kap. 4/12) ---
