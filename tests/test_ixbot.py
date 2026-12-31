@@ -40,7 +40,7 @@ def test_backtest_accounting():
     df = synth()
     trades, curve = run_backtest(df, Config(), equity=10_000)
     assert len(trades) > 0
-    assert abs(10_000 + trades["pnl"].sum() - curve.iloc[-1]) < 1e-6
+    assert abs(10_000 + trades["pnl"].sum() - trades["equity"].iloc[-1]) < 1e-6
     # Stop-Verlust nie groesser als ~1R plus Kosten/Gaps
     assert trades.loc[trades["reason"] == "stop", "r"].min() > -1.6
 
