@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from . import data
@@ -24,8 +25,13 @@ TRADE_FIELDS = ["symbol", "side", "kind", "entry_time", "exit_time", "entry", "e
                 "qty", "pnl", "r", "reason", "equity"]
 
 
+LOG_LINES: deque = deque(maxlen=200)  # fuer die Oberflaeche (ixbot.dashboard)
+
+
 def log(msg: str) -> None:
-    print(f"[{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+    line = f"[{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S}] {msg}"
+    LOG_LINES.append(line)
+    print(line, flush=True)
 
 
 class PaperBot:
@@ -36,6 +42,8 @@ class PaperBot:
         self.acc = Account(equity=equity)
         self.engines = {s: Engine(cfg, self.acc, s) for s in symbols}
         self.last_bar: dict[str, int] = {}
+        self.last_price: dict[str, float] = {}
+        self.start_equity = equity
         self.bars = cfg.ema_major2 * 2 + cfg.range_len // 2
         self._load()
 
@@ -45,6 +53,7 @@ class PaperBot:
         with open(self.state_file) as fh:
             st = json.load(fh)
         self.acc.equity = st["equity"]
+        self.start_equity = st.get("start_equity", self.start_equity)
         self.last_bar = st.get("last_bar", {})
         for s, e in st.get("engines", {}).items():
             if s in self.engines:
@@ -52,7 +61,8 @@ class PaperBot:
         log(f"Zustand geladen: Konto {self.acc.equity:.2f}")
 
     def _save(self) -> None:
-        st = {"equity": self.acc.equity, "last_bar": self.last_bar,
+        st = {"equity": self.acc.equity, "start_equity": self.start_equity,
+              "last_bar": self.last_bar,
               "engines": {s: e.state() for s, e in self.engines.items()}}
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as fh:
@@ -77,6 +87,7 @@ class PaperBot:
             df = data.fetch_ohlcv(self.ex, sym, self.tf, self.bars)
             daily = data.fetch_ohlcv(self.ex, sym, "1d", 120) if self.cfg.use_daily_filter else None
             forming, closed = df.iloc[-1], df.iloc[:-1]
+            self.last_price[sym] = float(forming["close"])
             f = compute_features(closed, self.cfg, daily)
             last = self.last_bar.get(sym)
             new = f[f.index.as_unit("ms").astype("int64") > last] if last else f.iloc[-1:]

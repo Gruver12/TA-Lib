@@ -30,6 +30,19 @@ Der Bot wertet nur **abgeschlossene** Kerzen aus (wie „Once Per Bar Close“ i
 füllt ein Signal zum Eröffnungskurs der nächsten Kerze. Stops und Take-Profits werden
 ebenfalls erst bei Kerzenschluss anhand von Hoch/Tief geprüft.
 
+## Oberfläche
+
+```bash
+python -m ixbot.dashboard --exchange binance --symbols BTC/USDT ETH/USDT SOL/USDT
+```
+
+Öffnet `http://127.0.0.1:8765` im Browser. Dort lässt sich der Bot starten und stoppen, Coins,
+Zeitrahmen und Regelversion lassen sich einstellen, und man sieht Kontostand, Kontoverlauf,
+offene Positionen, alle Trades und das Protokoll. Die Seite ist nur vom eigenen Rechner aus
+erreichbar und nutzt dieselben Dateien wie `ixbot.paper` (`paper_state.json`,
+`paper_trades.csv`) – beide Programme also nicht gleichzeitig laufen lassen. Der Bot läuft nur,
+solange dieses Programm läuft; das Browserfenster darf geschlossen werden.
+
 ## Backtest
 
 ```bash
