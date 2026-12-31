@@ -47,7 +47,7 @@ label { display: block; font-size: 12px; color: var(--text-secondary); margin-bo
 input, select { width: 100%; font: inherit; padding: 6px 8px; border-radius: 8px;
   border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
 input:disabled, select:disabled { opacity: .6; }
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px; }
 .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; }
 .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tile .k { font-size: 12px; color: var(--text-secondary); }
@@ -83,33 +83,20 @@ pre { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 ui-monospace,
     <span id="pill" class="pill"><span class="dot"></span><span id="pilltext">Gestoppt</span></span>
     <span id="when" class="sub"></span>
     <span class="spacer"></span>
-    <button id="check" disabled>Jetzt prüfen</button>
-    <button id="toggle" class="primary">Bot starten</button>
+    <span id="coins" class="sub"></span>
   </header>
 
   <div id="errbox" class="card notice" hidden><b>Fehler:</b> <span id="errtext"></span></div>
 
-  <div class="card">
-    <div class="settings">
-      <div><label for="symbols">Coins (durch Leerzeichen getrennt)</label><input id="symbols" autocomplete="off"></div>
-      <div><label for="timeframe">Zeitrahmen</label><select id="timeframe"></select></div>
-      <div><label for="preset">Regeln</label><select id="preset"></select></div>
-      <div><label for="exchange">Börse</label><input id="exchange" disabled></div>
-    </div>
-    <div class="sub" id="sethint" style="margin-top:8px">Änderungen gelten ab dem nächsten Start.</div>
-  </div>
-
   <div class="tiles">
     <div class="tile"><div class="k">Kontostand</div><div class="v" id="t-eq">–</div></div>
     <div class="tile"><div class="k">Gewinn / Verlust</div><div class="v" id="t-pnl">–</div><div class="k" id="t-pnlpct"></div></div>
-    <div class="tile"><div class="k">Abgeschlossene Trades</div><div class="v" id="t-n">–</div><div class="k" id="t-win"></div></div>
-    <div class="tile"><div class="k">Ø Ergebnis je Trade</div><div class="v" id="t-r">–</div><div class="k">in R (1 R = Risiko eines Trades)</div></div>
   </div>
 
   <div class="card">
     <h2>Kontostand nach jedem abgeschlossenen Trade</h2>
     <div id="chartwrap"><svg id="chart" role="img" aria-label="Verlauf des Kontostands"></svg><div id="tip"></div></div>
-    <div id="chartempty" class="empty" hidden>Noch keine abgeschlossenen Trades.</div>
+    <div id="chartempty" class="empty" hidden>Noch keine abgeschlossenen Trades – die Kurve erscheint nach dem ersten.</div>
   </div>
 
   <div class="card">
@@ -118,16 +105,6 @@ pre { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 ui-monospace,
     <div id="posempty" class="empty" hidden>Keine offene Position.</div>
   </div>
 
-  <div class="card">
-    <h2>Trades</h2>
-    <div class="scroll"><table id="trades"></table></div>
-    <div id="tradesempty" class="empty" hidden>Noch keine abgeschlossenen Trades.</div>
-  </div>
-
-  <div class="card">
-    <h2>Protokoll</h2>
-    <pre id="log"></pre>
-  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -141,15 +118,7 @@ const dt = s => { const d = new Date(String(s).replace(" ", "T")); return isNaN(
 const SIDE = { long: "Long", short: "Short" };
 const KIND = { full: "Full-Swing", swing: "Swing", late: "Late" };
 const REASON = { stop: "Stop", tp: "Take-Profit", st_flip: "SuperTrend-Flip", regime_break: "EMA-Bruch" };
-const PRESET = { standard: "Standard (Long + Short)", trend_long: "Trend-Long (nur Long)" };
-let state = null, formDirty = false, chartPts = [];
-
-async function post(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "X-IXBot": "1", "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}) });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error || "Fehler");
-}
+let state = null, chartPts = [];
 
 function row(cells, tag = "td") {
   const tr = document.createElement("tr");
@@ -176,33 +145,15 @@ function render(s) {
   const pill = $("pill");
   pill.className = "pill" + (s.error ? " err" : s.running ? " run" : "");
   $("pilltext").textContent = s.error ? (s.running ? "Läuft – letzter Abruf fehlgeschlagen" : "Fehler") : s.running ? "Läuft" : "Gestoppt";
-  $("toggle").textContent = s.running ? "Bot stoppen" : "Bot starten";
-  $("toggle").className = s.running ? "" : "primary";
-  $("check").disabled = !s.running;
   $("errbox").hidden = !s.error; $("errtext").textContent = s.error || "";
   const t = x => new Date(x * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   $("when").textContent = s.running && s.next_check ? `Letzte Prüfung ${t(s.last_check)} · nächste ${t(s.next_check)}` : "";
 
-  for (const id of ["symbols", "timeframe", "preset"]) $(id).disabled = s.running;
-  $("sethint").textContent = s.running ? "Zum Ändern den Bot stoppen." : "Änderungen gelten ab dem nächsten Start.";
-  if (!formDirty || s.running) {
-    $("symbols").value = s.settings.symbols.join(" ");
-    const fill = (el, opts, lab, val) => { el.replaceChildren(...opts.map(o => new Option(lab(o), o))); el.value = val; };
-    fill($("timeframe"), s.timeframes, o => o, s.settings.timeframe);
-    fill($("preset"), s.presets, o => PRESET[o] || o, s.settings.preset);
-    $("exchange").value = s.settings.exchange;
-    formDirty = false;
-  }
-
+  $("coins").textContent = s.settings.symbols.length + " Coins · " + s.settings.timeframe;
   const pnl = s.equity - s.start_equity;
   $("t-eq").textContent = money(s.equity);
   $("t-pnl").textContent = signed(pnl); $("t-pnl").className = "v " + cls(pnl);
   $("t-pnlpct").textContent = signed(100 * pnl / s.start_equity) + " % seit Start (" + money(s.start_equity) + ")";
-  $("t-n").textContent = s.stats.count;
-  $("t-win").textContent = s.stats.win_rate == null ? "" : nf(0).format(s.stats.win_rate) + " % Gewinner";
-  $("t-r").textContent = s.stats.avg_r == null ? "–" : signed(s.stats.avg_r) + " R";
-  $("t-r").className = "v " + (s.stats.avg_r == null ? "" : cls(s.stats.avg_r));
-
   table($("pos"),
     ["Coin", "Richtung", "Art", "Seit", N("Einstieg"), N("Stop"), N("Take-Profit"), N("Kurs"), N("Offen"), N("in R")],
     s.positions.map(p => [p.symbol, SIDE[p.side], KIND[p.kind] || p.kind, dt(p.entry_time), N(price(p.entry)), N(price(p.stop)),
@@ -210,15 +161,6 @@ function render(s) {
       { t: p.open_pnl == null ? "–" : signed(p.open_pnl), n: 1, c: cls(p.open_pnl || 0) },
       { t: p.open_r == null ? "–" : signed(p.open_r) + " R", n: 1, c: cls(p.open_r || 0) }]), $("posempty"));
 
-  table($("trades"),
-    ["Coin", "Richtung", "Art", "Einstieg", "Ausstieg", "Grund", N("Einstiegskurs"), N("Ausstiegskurs"), N("Ergebnis"), N("in R")],
-    s.trades.slice().reverse().map(t => [t.symbol, SIDE[t.side], KIND[t.kind] || t.kind, dt(t.entry_time), dt(t.exit_time),
-      t.reason === "stop" && t.pnl > 0 ? "Nachgezogener Stop" : REASON[t.reason] || t.reason, N(price(t.entry)), N(price(t.exit)),
-      { t: signed(t.pnl), n: 1, c: cls(t.pnl) }, { t: signed(t.r) + " R", n: 1, c: cls(t.r) }]), $("tradesempty"));
-
-  const lg = $("log"), atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 4;
-  lg.textContent = s.log.length ? s.log.join("\n") : "Noch keine Meldungen.";
-  if (atEnd) lg.scrollTop = lg.scrollHeight;
   drawChart(s);
 }
 
@@ -284,16 +226,6 @@ async function refresh() {
   try { render(await (await fetch("/api/status")).json()); }
   catch (e) { $("pill").className = "pill err"; $("pilltext").textContent = "Keine Verbindung zum Programm"; }
 }
-for (const id of ["symbols", "timeframe", "preset"]) $(id).addEventListener("input", () => formDirty = true);
-$("toggle").onclick = async () => {
-  try {
-    if (state && state.running) await post("/api/stop");
-    else await post("/api/start", { symbols: $("symbols").value.split(/[\s,]+/), timeframe: $("timeframe").value, preset: $("preset").value });
-    formDirty = false;
-  } catch (e) { $("errbox").hidden = false; $("errtext").textContent = e.message; return; }
-  setTimeout(refresh, 400);
-};
-$("check").onclick = async () => { await post("/api/check"); setTimeout(refresh, 1500); };
 window.addEventListener("resize", () => state && drawChart(state));
 refresh(); setInterval(refresh, 5000);
 </script>

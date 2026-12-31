@@ -143,7 +143,15 @@ def test_dashboard_api(tmp_path):
         bad = {"symbols": ["kaputt"], "timeframe": "1h", "preset": "standard"}
         assert post("/api/start", bad, {"X-IXBot": "1"}) == 400
         assert post("/api/start", {}, {"X-IXBot": "1"}) == 200
+        import time
+        for _ in range(50):
+            if ctl.error:
+                break
+            time.sleep(0.1)
+        st = json.load(urllib.request.urlopen(base + "/api/status"))
+        assert "kein Netz" in st["error"] and st["running"]  # versucht es weiter
+        ctl.stop()
         ctl.thread.join(5)
-        assert "kein Netz" in json.load(urllib.request.urlopen(base + "/api/status"))["error"]
+        assert not ctl.running
     finally:
         srv.shutdown()

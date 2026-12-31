@@ -1,10 +1,10 @@
 """Oberflaeche fuer den Paper-Bot: lokale Webseite im Browser.
 
-  python -m ixbot.dashboard --exchange binance --symbols BTC/USDT ETH/USDT SOL/USDT
+  python -m ixbot.dashboard
 
-Oeffnet http://127.0.0.1:8765 - dort laesst sich der Bot starten und stoppen, und man
-sieht Kontostand, offene Positionen, Trades und das Protokoll. Die Seite ist nur vom
-eigenen Rechner aus erreichbar. Es werden keine echten Orders gesendet.
+Startet den Bot sofort mit 20 Coins auf 1h und oeffnet http://127.0.0.1:8765. Die Seite
+zeigt Kontostand, Kontoverlauf und offene Positionen. Sie ist nur vom eigenen Rechner aus
+erreichbar. Es werden keine echten Orders gesendet.
 """
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRESETS = {"standard": None,
            "trend_long": os.path.join(ROOT, "configs", "v2_trend_long.json")}
 TIMEFRAMES = ["15m", "1h", "4h"]
+# Die 20 liquiden Coins, auf denen die Regeln geprueft wurden (siehe README)
+DEFAULT_SYMBOLS = [c + "/USDT" for c in ("BTC ETH SOL BNB XRP DOGE AVAX LINK ADA DOT LTC ATOM "
+                                         "NEAR UNI AAVE TRX BCH ETC FIL INJ").split()]
 HTML_PATH = os.path.join(os.path.dirname(__file__), "dashboard.html")
 
 
@@ -80,16 +83,20 @@ class Controller:
 
     def _loop(self) -> None:
         s = self.settings
-        try:
-            ex = self.factory(s["exchange"])
-            cfg = Config.load(PRESETS[s["preset"]])
-            self.bot = PaperBot(ex, s["symbols"], s["timeframe"], cfg, self.equity,
-                                self.state_file, self.trades_file)
-            tf_s = ex.parse_timeframe(s["timeframe"])
-        except Exception as exc:
-            self.error = f"{type(exc).__name__}: {exc}"
-            log(f"Start fehlgeschlagen: {self.error}")
-            return
+        while True:  # Start so lange wiederholen, bis die Boerse erreichbar ist
+            try:
+                ex = self.factory(s["exchange"])
+                cfg = Config.load(PRESETS[s["preset"]])
+                self.bot = PaperBot(ex, s["symbols"], s["timeframe"], cfg, self.equity,
+                                    self.state_file, self.trades_file)
+                tf_s = ex.parse_timeframe(s["timeframe"])
+                break
+            except Exception as exc:
+                self.error = f"{type(exc).__name__}: {exc}"
+                log(f"Start fehlgeschlagen, neuer Versuch in 60 s: {self.error}")
+                if self._evt.wait(60) and self._stop:
+                    return
+                self._evt.clear()
         log(f"Bot gestartet: {', '.join(s['symbols'])} auf {s['timeframe']}")
         while not self._stop:
             try:
@@ -222,21 +229,21 @@ def serve(ctl: Controller, port: int) -> ThreadingHTTPServer:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Oberflaeche fuer den IXStrategy-Paper-Bot")
     ap.add_argument("--exchange", default="binance")
-    ap.add_argument("--symbols", nargs="+", default=["BTC/USDT", "ETH/USDT", "SOL/USDT"])
+    ap.add_argument("--symbols", nargs="+", default=DEFAULT_SYMBOLS)
     ap.add_argument("--timeframe", default="1h", choices=TIMEFRAMES)
     ap.add_argument("--preset", default="standard", choices=list(PRESETS))
     ap.add_argument("--equity", type=float, default=10_000.0)
     ap.add_argument("--state", default="paper_state.json")
     ap.add_argument("--trades", default="paper_trades.csv")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--autostart", action="store_true", help="Bot sofort starten")
+    ap.add_argument("--no-autostart", action="store_true", help="Bot nicht sofort starten")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
     ctl = Controller(a.exchange, a.symbols, a.timeframe, a.preset, a.equity, a.state, a.trades)
     srv = serve(ctl, a.port)
     url = f"http://127.0.0.1:{a.port}"
     print(f"Oberflaeche laeuft auf {url}  (Beenden mit Strg+C)", flush=True)
-    if a.autostart:
+    if not a.no_autostart:
         ctl.start()
     if not a.no_browser:
         threading.Timer(0.5, webbrowser.open, args=(url,)).start()
