@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Notizpflicht: Enthaelt dieser Prompt etwas Relevantes zum Projekt (Wunsch, Vorgabe, Entscheidung, Ergebnis, Problem, Idee), dann noch in diesem Zug notizen/Trading-Bot.md aktualisieren: passenden Abschnitt aendern, eine kurze Zeile unter Verlauf, Datum im Kopf, danach committen und pushen. Bei belanglosen Prompts nichts eintragen. Oeffentliches Repo: keine persoenlichen Daten, keine Zugangsdaten, kein Kurstext im Wortlaut.'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
