@@ -1,6 +1,7 @@
 """Kursdaten laden: CSV, Binance-Archiv (data.binance.vision) oder live per ccxt."""
 from __future__ import annotations
 
+import glob
 import io
 import os
 import time
@@ -59,10 +60,21 @@ def _archive_file(symbol: str, timeframe: str, stamp: str) -> pd.DataFrame | Non
     return raw
 
 
+@lru_cache
+def _newest_month(timeframe: str) -> str:
+    """Juengster veroeffentlichter Monat; die Dateien erscheinen erst um den 8. des Folgemonats."""
+    last = pd.Timestamp.now(tz="UTC").tz_localize(None).to_period("M") - 1
+    return str(last if _archive_file("BTCUSDT", timeframe, str(last)) is not None else last - 1)
+
+
 def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "data") -> pd.DataFrame:
-    """Die letzten `months` Monatsdateien eines Coins, z. B. 'BTCUSDT', mit Zwischenspeicher."""
+    """Die letzten `months` Monatsdateien eines Coins, z. B. 'BTCUSDT', mit Zwischenspeicher.
+
+    Der Zwischenspeicher gilt, bis das Archiv einen neuen Monat hat.
+    """
     os.makedirs(cache_dir, exist_ok=True)
-    cache = os.path.join(cache_dir, f"{symbol}_{timeframe}_{months}m.csv")
+    name = os.path.join(cache_dir, f"{symbol}_{timeframe}_{months}m")
+    cache = f"{name}_{_newest_month(timeframe)}.csv"
     if os.path.exists(cache):
         return load_csv(cache)
     now = datetime.now(timezone.utc)
@@ -81,6 +93,8 @@ def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "
             continue  # Monat noch nicht veroeffentlicht oder Coin inzwischen ausgelistet
         frames.append(raw)
     df = pd.concat(frames).drop_duplicates("timestamp").sort_values("timestamp")
+    for old in glob.glob(glob.escape(name) + "[_.]*csv"):
+        os.remove(old)
     df.to_csv(cache, index=False)
     return load_csv(cache)
 
@@ -101,20 +115,26 @@ class Archive:
     Ueberall erreichbar und ohne Anmeldung, dafuer endet es am Vortag. Dem Bot macht das
     nichts: Er holt die Kerzen der Reihe nach nach und kommt zu denselben Trades.
     """
+    only_closed = True  # enthaelt nur abgeschlossene Tage, also nie eine laufende Kerze
 
     def parse_timeframe(self, timeframe: str) -> int:
-        return int(pd.Timedelta(timeframe).total_seconds())
+        return int(pd.Timedelta(timeframe.replace("d", "D")).total_seconds())
+
+    def milliseconds(self) -> int:
+        return int(time.time() * 1000)
 
     def candles(self, symbol: str, timeframe: str, bars: int) -> pd.DataFrame:
-        today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
-        months = pd.period_range(today - bars * pd.Timedelta(timeframe), today, freq="M")[:-1]
+        today = pd.Timestamp(self.milliseconds(), unit="ms").normalize()
+        months = pd.period_range(today - bars * pd.Timedelta(self.parse_timeframe(timeframe), "s"), today,
+                                 freq="M")[:-1]
         load = lambda stamp: _archive_file(symbol.replace("/", ""), timeframe, str(stamp))
         with ThreadPool(8) as pool:
             files = {m: f for m, f in zip(months, pool.map(load, months)) if f is not None}
             if not files:
                 raise ValueError(f"Keine Archivdaten fuer {symbol} {timeframe}")
-            # Was noch nicht als Monat vorliegt, gibt es tageweise; bei einer Luecke aufhoeren
-            days = pd.period_range((max(files) + 1).start_time, today - pd.Timedelta("1D"), freq="D")
+            # Was noch nicht als Monat vorliegt, gibt es tageweise; bei einer Luecke aufhoeren.
+            # Mehr als zwei Monate fehlen nur bei ausgelisteten Coins, da kommt nichts mehr.
+            days = pd.period_range((max(files) + 1).start_time, today - pd.Timedelta("1D"), freq="D")[:62]
             daily = list(takewhile(lambda f: f is not None, pool.map(load, days)))
         df = pd.concat([*files.values(), *daily]).drop_duplicates("timestamp").sort_values("timestamp")
         df.index = pd.to_datetime(df["timestamp"], unit="ms", utc=True)

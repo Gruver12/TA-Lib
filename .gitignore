@@ -8,3 +8,4 @@ paper_*trades.csv
 .venv/
 .obsidian/
 stand/
+*.alt

@@ -127,6 +127,11 @@ class Engine:
         return (f"{t} {self.symbol} OPEN {side} [{pd_['kind']}] @ {px:.6g} "
                 f"stop {pd_['stop']:.6g} tp {self.pos.tp:.6g} qty {qty:.6g}")
 
+    def delist(self, t, price: float) -> str | None:
+        """Der Coin wird nicht mehr gehandelt: zum letzten bekannten Kurs verkaufen."""
+        self.pending = None
+        return self._close(t, price, "delisted", market=True) if self.pos else None
+
     def _close(self, t, price: float, reason: str, market: bool) -> str:
         cfg, p = self.cfg, self.pos
         px = price * (1 - p.side * cfg.slippage_pct / 100) if market else price

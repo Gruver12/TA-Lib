@@ -9,7 +9,7 @@
   color-scheme: light;
   --bg: #f5f5f3; --surface-1: #ffffff; --border: #e3e3df;
   --text-primary: #191919; --text-secondary: #666666;
-  --series-1: #257de0; --grid: #ececea;
+  --series-1: #257de0; --context: #9c9c9c; --grid: #ececea;
   --up: #006c10; --down: #b3262a; --good: #0aac23; --critical: #dc3c3d; --warn: #b96a00;
   --btn: #191919; --btn-text: #ffffff;
 }
@@ -18,7 +18,7 @@
     color-scheme: dark;
     --bg: #101010; --surface-1: #191919; --border: #2e2e2e;
     --text-primary: #efefef; --text-secondary: #9c9c9c;
-    --series-1: #338ced; --grid: #262626;
+    --series-1: #338ced; --context: #7a7a7a; --grid: #262626;
     --up: #53c556; --down: #f07b7c; --warn: #e0a040;
     --btn: #efefef; --btn-text: #191919;
   }
@@ -62,6 +62,10 @@ th.n, td.n { text-align: right; }
 .empty { color: var(--text-secondary); padding: 10px 0; }
 .notice { border-color: var(--critical); }
 .notice b { color: var(--down); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 8px; font-size: 12.5px; }
+.legend[hidden] { display: none; }
+.key { display: inline-block; width: 18px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.key.bot { background: var(--series-1); } .key.btc { background: var(--context); }
 #chartwrap { position: relative; }
 #chart { width: 100%; height: 240px; display: block; }
 #tip { position: absolute; pointer-events: none; display: none; background: var(--surface-1);
@@ -95,6 +99,7 @@ pre { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 ui-monospace,
 
   <div class="card">
     <h2>Kontostand im Verlauf (inkl. offener Positionen)</h2>
+    <div id="legend" class="legend" hidden><span><i class="key bot"></i>Bot</span><span><i class="key btc"></i>Bitcoin halten (zum Vergleich)</span></div>
     <div id="chartwrap"><svg id="chart" role="img" aria-label="Verlauf des Kontostands"></svg><div id="tip"></div></div>
     <div id="chartempty" class="empty" hidden>Die Kurve erscheint nach der ersten Prüfung.</div>
   </div>
@@ -153,7 +158,9 @@ function render(s) {
   const total = s.equity + s.open_pnl, pnl = total - s.start_equity;
   $("t-eq").textContent = money(total);
   $("t-pnl").textContent = signed(pnl); $("t-pnl").className = "v " + cls(pnl);
-  $("t-pnlpct").textContent = signed(100 * pnl / s.start_equity) + " % seit Start (" + money(s.start_equity) + ")";
+  const held = s.btc.length ? s.btc[s.btc.length - 1][1] / s.start_equity - 1 : null;
+  $("t-pnlpct").textContent = signed(100 * pnl / s.start_equity) + " % seit Start (" + money(s.start_equity) + ")"
+    + (held == null ? "" : " · Bitcoin halten: " + signed(100 * held, 1) + " %");
   table($("pos"),
     ["Coin", "Richtung", "Art", "Seit", N("Einstieg"), N("Stop"), N("Take-Profit"), N("Kurs"), N("Offen"), N("in R")],
     s.positions.map(p => [p.symbol, SIDE[p.side], KIND[p.kind] || p.kind, dt(p.entry_time), N(price(p.entry)), N(price(p.stop)),
@@ -179,8 +186,10 @@ function drawChart(s) {
   const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
   const W = el.clientWidth, H = el.clientHeight, m = { l: 64, r: 16, t: 10, b: 24 };
   const pts = curve.map(c => ({ x: new Date(c[0]).getTime(), y: c[1] }));
-  const x0 = pts[0].x, x1 = Math.max(pts[pts.length - 1].x, x0 + 3600e3);
-  let y0 = Math.min(s.start_equity, ...pts.map(p => p.y)), y1 = Math.max(s.start_equity, ...pts.map(p => p.y));
+  const btc = s.btc.map(c => ({ x: new Date(c[0]).getTime(), y: c[1] })), all = [...pts, ...btc];
+  $("legend").hidden = btc.length < 2;
+  const x0 = Math.min(...all.map(p => p.x)), x1 = Math.max(...all.map(p => p.x), x0 + 3600e3);
+  let y0 = Math.min(s.start_equity, ...all.map(p => p.y)), y1 = Math.max(s.start_equity, ...all.map(p => p.y));
   const pad = Math.max((y1 - y0) * 0.12, s.start_equity * 0.002); y0 -= pad; y1 += pad;
   const X = x => m.l + (x - x0) / (x1 - x0) * (W - m.l - m.r), Y = y => H - m.b - (y - y0) / (y1 - y0) * (H - m.t - m.b);
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(st => (y1 - y0) / st <= 5) || 10000;
@@ -198,8 +207,10 @@ function drawChart(s) {
   // Startkapital als Bezugslinie
   el.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: Y(s.start_equity), y2: Y(s.start_equity),
     stroke: v("--text-secondary"), "stroke-width": 1, "stroke-dasharray": "3 4" }));
-  const d = pts.map((p, i) => (i ? "L" : "M") + X(p.x).toFixed(1) + "," + Y(p.y).toFixed(1)).join("");
-  el.appendChild(svg("path", { d, fill: "none", stroke: v("--series-1"), "stroke-width": 2, "stroke-linejoin": "round" }));
+  const draw = (line, color) => el.appendChild(svg("path", { fill: "none", stroke: v(color), "stroke-width": 2, "stroke-linejoin": "round",
+    d: line.map((p, i) => (i ? "L" : "M") + X(p.x).toFixed(1) + "," + Y(p.y).toFixed(1)).join("") }));
+  if (btc.length > 1) draw(btc, "--context");
+  draw(pts, "--series-1");
   const cross = svg("line", { y1: m.t, y2: H - m.b, stroke: v("--text-secondary"), "stroke-width": 1, visibility: "hidden" });
   const mark = svg("circle", { r: 5, fill: v("--series-1"), stroke: v("--surface-1"), "stroke-width": 2, visibility: "hidden" });
   el.append(cross, mark);
@@ -214,6 +225,8 @@ function drawChart(s) {
     const add = t => { const e = document.createElement("span"); e.className = "sub"; e.textContent = t; tip.appendChild(e); };
     add(new Date(p.x).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }));
     add(signed(p.y - s.start_equity) + " seit Start");
+    const held = btc.filter(b => b.x <= p.x).pop();
+    if (held) add("Bitcoin halten: " + money(held.y));
     tip.style.display = "block";
     const left = Math.min(Math.max(p.px + 12, 0), W - tip.offsetWidth - 4);
     tip.style.left = left + "px"; tip.style.top = Math.max(p.py - tip.offsetHeight - 10, 0) + "px";

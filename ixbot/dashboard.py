@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import data
 from .config import Config
-from .paper import LOG_LINES, RETRY_S, PaperBot, default_files, describe_failures, log
+from .paper import LOG_LINES, RETRY_S, PaperBot, default_files, describe_failures, hold_btc, log
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRESETS = {"standard": None,  # nur "full"-Einstiege, fuer 4h gedacht; die anderen beiden fuer 1h
@@ -47,6 +47,7 @@ class Controller:
         self.bot: PaperBot | None = None
         self.thread: threading.Thread | None = None
         self.error: str | None = None
+        self.btc: list = []  # zum Vergleich: dasselbe Startgeld in Bitcoin
         self.last_check = self.next_check = 0.0
         self._stop = False
         self._evt = threading.Event()
@@ -111,6 +112,8 @@ class Controller:
                 self.error = f"{type(exc).__name__}: {exc}"
             if self.error:
                 log(f"Fehler: {self.error}")
+            if len(failed) < total:
+                self._compare(ex)
             self.last_check = time.time()
             self.next_check = self.last_check - self.last_check % tf_s + tf_s + 5
             if len(failed) == total:  # Boerse nicht erreichbar: nicht bis zur naechsten Kerze warten
@@ -121,6 +124,13 @@ class Controller:
                     break
                 self._refresh_prices(ex)
         log("Bot gestoppt.")
+
+    def _compare(self, ex) -> None:
+        curve = self._curve()
+        try:
+            self.btc = hold_btc(ex, curve[0][0], self.bot.start_equity) if curve else []
+        except Exception as exc:  # nur der Massstab fehlt, der Bot laeuft normal weiter
+            log(f"Vergleich mit Bitcoin nicht moeglich: {type(exc).__name__}: {exc}")
 
     def _refresh_prices(self, ex) -> None:
         if not hasattr(ex, "fetch_ticker"):
@@ -186,7 +196,7 @@ class Controller:
             "timeframes": TIMEFRAMES, "presets": list(PRESETS),
             "equity": equity, "start_equity": start,
             "last_check": self.last_check, "next_check": self.next_check if self.running else 0,
-            "positions": positions, "trades": trades, "curve": self._curve(),
+            "positions": positions, "trades": trades, "curve": self._curve(), "btc": self.btc,
             "open_pnl": sum(p["open_pnl"] or 0.0 for p in positions),
             "stats": {"count": len(trades),
                       "win_rate": 100 * wins / len(trades) if trades else None,

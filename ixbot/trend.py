@@ -1,14 +1,16 @@
-"""Trendfolge: zweites Regelwerk auf Tageskerzen, nur Long, ohne Hebel und ohne Shorts.
+"""Trendfolge als Vergleichsmassstab im Pruefprogramm (research.py). Der Bot handelt sie nicht.
 
-Niemand weiss vorher, welches Zeitfenster den naechsten Trend trifft. Darum laufen mehrere
-gleichzeitig (5 bis 360 Tage) und stimmen ab:
+Tageskerzen, nur Long, ohne Hebel. Niemand weiss vorher, welches Zeitfenster den naechsten Trend
+trifft. Darum laufen neun gleichzeitig (5 bis 360 Tage) und stimmen ab:
 
   Kauf:    Tagesschluss auf dem hoechsten Stand der letzten n Tage.
   Verkauf: Tagesschluss unter der Mitte aus Hoch und Tief dieser n Tage; die Marke steigt nur.
 
-Je mehr Fenster zustimmen, desto groesser der Anteil. Stark schwankende Coins bekommen weniger
-Geld, ruhige mehr. Die Regeln stammen aus einer Veroeffentlichung (siehe README) und wurden
-hier nicht nachoptimiert.
+Jeder Coin hat hoechstens ein Zwanzigstel des Kontos zur Verfuegung. Je mehr Fenster zustimmen
+und je ruhiger der Coin schwankt, desto mehr davon wird genutzt, der Rest bleibt Geld.
+
+Die Regeln stammen aus "Catching Crypto Trends" (Zarattini, Pagani, Barbon 2025) und sind hier
+nicht nachoptimiert. Eigene Ergaenzung: nie mehr als 100 % des Kontos, also kein Hebel.
 """
 from __future__ import annotations
 
@@ -33,47 +35,58 @@ def channel(close: pd.DataFrame, n: int) -> np.ndarray:
     return out
 
 
-def targets(close: pd.DataFrame, cfg: TrendConfig = TrendConfig()) -> pd.DataFrame:
-    """Gewuenschter Anteil jedes Coins am Konto, entschieden zum Tagesschluss (0 bis 1)."""
-    vol = close.pct_change(fill_method=None).rolling(cfg.vol_days, min_periods=cfg.vol_min_days).std()
-    votes = sum(channel(close, n) for n in cfg.windows) / len(cfg.windows)
-    size = (cfg.vol_target_pct / 100 / (vol * np.sqrt(365))).clip(upper=cfg.max_size)
-    known = close.notna() & vol.notna()
-    w = (votes * size).where(known, 0.0).div(known.sum(axis=1).clip(lower=cfg.min_coins), axis=0)
-    return w.div(w.sum(axis=1).clip(lower=1.0), axis=0)  # nie mehr als das Konto: kein Hebel
+def members(close: pd.DataFrame, turnover: pd.DataFrame, cfg: TrendConfig) -> pd.DataFrame:
+    """Welche Coins duerfen gehandelt werden? Jeden Monat neu: die mit dem groessten Umsatz des
+    Vormonats, lange genug gelistet und mit genug Handel."""
+    days = close.notna().cumsum()
+    enough = (days >= cfg.min_days) & (turnover.rolling(30).median() >= cfg.min_turnover) & close.notna()
+    month = close.index.tz_localize(None).to_period("M")
+    last = ~month.duplicated(keep="last")  # Stand am letzten Tag jedes Monats ...
+    rank = turnover.groupby(month).median().where(enough[last].set_axis(month[last])).rank(
+        axis=1, ascending=False, method="first")
+    chosen = (rank <= cfg.slots).shift(1, fill_value=False)  # ... gilt fuer den naechsten Monat
+    return chosen.reindex(month).set_axis(close.index)
 
 
-def simulate(close: pd.DataFrame, start: pd.Timestamp, equity: float = 10_000.0,
+def simulate(close: pd.DataFrame, turnover: pd.DataFrame, start: pd.Timestamp, equity: float = 10_000.0,
              cfg: TrendConfig = TrendConfig()) -> tuple[pd.Series, list[dict]]:
     """Konto ab dem Tag `start` nachrechnen: (Kontostand zum Schluss jedes Tages, offene Positionen).
 
-    close: Tagesschlusskurse, eine Spalte je Coin, mit Vorlauf. Gekauft wird zum Schlusskurs des
-    Tages, an dem die Entscheidung faellt; das ist zugleich der Eroeffnungskurs des naechsten.
-    Gespeichert wird nichts: Dieselben Kurse ergeben immer dasselbe Konto.
+    close, turnover: Schlusskurs und Umsatz in USDT je Tag, eine Spalte je Coin, mit Vorlauf.
+    Gekauft wird zum Schlusskurs des Tages, an dem die Entscheidung faellt; das ist zugleich der
+    Eroeffnungskurs des naechsten. Gespeichert wird nichts: Dieselben Kurse ergeben immer
+    dasselbe Konto.
     """
-    w, px = targets(close, cfg).to_numpy(), close.ffill().to_numpy()
+    close = close.ffill(limit=3)  # fehlt ein Coin kurz, gilt sein letzter Kurs weiter
+    vol = close.pct_change(fill_method=None).rolling(cfg.vol_days).std() * np.sqrt(365)
+    votes = sum(channel(close, n) for n in cfg.windows) * members(close, turnover.fillna(0), cfg).to_numpy()
+    size = (cfg.vol_target_pct / 100 / vol).clip(upper=cfg.max_size).fillna(0).to_numpy()
+    w = votes / len(cfg.windows) * size / cfg.slots
+    w /= np.maximum(w.sum(axis=1, keepdims=True), 1.0)
+
     first = int(close.index.searchsorted(start)) - 1
     if first < 0:
         raise ValueError("Kurse reichen nicht bis vor den Starttag zurueck")
+    px = np.nan_to_num(close.ffill().to_numpy())
     n = close.shape[1]
-    qty, avg, since = np.zeros(n), np.zeros(n), [None] * n
+    qty, avg, since, seen = np.zeros(n), np.zeros(n), [None] * n, np.zeros(n)
     cash, curve = float(equity), []
     for i in range(first, len(close)):
-        price = np.nan_to_num(px[i])
-        total = cash + qty @ price
-        want, have = w[i] * total, qty * price
-        for k in np.flatnonzero(np.abs(want - have) > cfg.rebalance * want):
-            if want[k] == have[k]:
-                continue
-            cash -= want[k] - have[k] + abs(want[k] - have[k]) * cfg.cost_pct / 100
-            new = want[k] / price[k]
+        have = qty * px[i]
+        want = w[i] * (cash + have.sum())
+        # Aendert sich die Abstimmung, wird sofort gehandelt; sonst erst ab 20 % Abweichung
+        for k in np.flatnonzero((votes[i] != seen) | (np.abs(want - have) > cfg.rebalance * have)):
+            diff = want[k] - have[k]
+            cash -= diff + abs(diff) * cfg.cost_pct / 100
+            new = want[k] / px[i, k] if want[k] else 0.0
             if new > qty[k]:  # Durchschnittskurs aller Kaeufe
-                avg[k] = (avg[k] * qty[k] + price[k] * (new - qty[k])) / new
-            since[k] = (since[k] or close.index[i] + pd.Timedelta("1D")) if new > 0 else None
+                avg[k] = (avg[k] * qty[k] + px[i, k] * (new - qty[k])) / new
+            since[k] = (since[k] or close.index[i] + pd.Timedelta("1D")) if new else None
             qty[k] = new
-        curve.append(cash + qty @ price)
-    price = np.nan_to_num(px[-1])
-    positions = [{"symbol": close.columns[k], "value": qty[k] * price[k], "entry": avg[k],
-                  "price": price[k], "open_pnl": qty[k] * (price[k] - avg[k]), "entry_time": since[k]}
-                 for k in np.argsort(-qty * price) if qty[k] > 0]
+        seen = votes[i]
+        curve.append(cash + qty @ px[i])
+    value = qty * px[-1]
+    positions = [{"symbol": close.columns[k], "value": value[k], "entry": avg[k], "price": px[-1, k],
+                  "open_pnl": value[k] - qty[k] * avg[k], "entry_time": since[k]}
+                 for k in np.argsort(-value) if qty[k] > 0]
     return pd.Series(curve, index=close.index[first:]), positions

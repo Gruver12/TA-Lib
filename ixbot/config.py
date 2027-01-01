@@ -69,15 +69,22 @@ class Config:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @classmethod
+    def restore(cls, saved: dict) -> "Config":
+        """Gespeicherte Regeln eines Kontos; inzwischen entfernte Schluessel werden uebergangen."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in saved.items() if k in known})
+
 
 @dataclass(frozen=True)
 class TrendConfig:
     """Trendfolge (ixbot/trend.py). Werte aus der Veroeffentlichung, bewusst nicht angepasst."""
     windows: tuple = (5, 10, 20, 30, 60, 90, 150, 250, 360)  # Tage
-    vol_target_pct: float = 25.0    # angestrebte Jahresschwankung je Coin
-    vol_days: int = 90              # Schwankung aus so vielen Tagen schaetzen ...
-    vol_min_days: int = 60          # ... mindestens aus so vielen
-    max_size: float = 2.0           # Obergrenze fuer ruhige Coins
-    min_coins: int = 10             # bei weniger Coins bleibt Geld liegen statt zu klumpen
-    rebalance: float = 0.2          # erst ab 20 % Abweichung umschichten
+    slots: int = 20                 # so viele Coins, jeder bekommt hoechstens 1/20 des Kontos
+    vol_target_pct: float = 25.0    # angestrebte Jahresschwankung je Platz
+    vol_days: int = 90              # Schwankung aus so vielen Tagen schaetzen
+    max_size: float = 2.0           # Obergrenze fuer ruhige Coins (Vielfaches des Platzes)
+    rebalance: float = 0.2          # wegen Schwankung erst ab 20 % Abweichung umschichten
+    min_days: int = 365             # so lange muss ein Coin schon gelistet sein
+    min_turnover: float = 2e6       # mittlerer Tagesumsatz der letzten 30 Tage in USDT
     cost_pct: float = 0.10          # Gebuehr und Slippage je Seite in %
