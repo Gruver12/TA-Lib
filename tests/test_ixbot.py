@@ -223,9 +223,12 @@ def test_paper_bot_equals_portfolio_even_after_downtime(tmp_path):
                            str(tmp_path / f"{name}.json"), str(tmp_path / f"{name}.csv"))
             bot.bars = 1000  # ganze Historie, damit die Indikatoren exakt gleich sind
             assert bot.step() == {}
+        curve = pd.read_csv(tmp_path / f"{name}_equity.csv")
+        assert pd.to_datetime(curve["time"]).tolist() == list(idx[201:560])
+        assert np.allclose(curve["equity"], expected_curve.iloc[:-1], atol=0.006)
         return pd.read_csv(tmp_path / f"{name}.csv"), bot.acc.equity
 
-    expected, _, _ = run_portfolio(frames, cfg, start=idx[200])
+    expected, expected_curve, _ = run_portfolio(frames, cfg, start=idx[200])
     steady, eq1 = run("dauerlauf", range(201, 560))
     breaks, eq2 = run("pausen", [201, 202, 290, 291, 450, 559])
     assert len(expected) >= 20 and expected["symbol"].nunique() == 4
@@ -260,9 +263,11 @@ def test_one_failing_coin_does_not_stop_the_others(tmp_path):
     assert list(bot.step()) == ["BAD/USDT"]
     assert set(bot.last_bar) == {"A/USDT", "C/USDT"}
     assert len(pd.read_csv(tmp_path / "s_equity.csv")) == 1  # Kurve laeuft trotzdem weiter
+    bot.last_bar["BAD/USDT"] = int(ex.df.index[1990].value // 10**6)  # lief bis vor 9 Kerzen mit
     ex.bad, ex.now = False, ex.df.index[2001] + pd.Timedelta(seconds=5)
     assert bot.step() == {}
     assert len(set(bot.last_bar.values())) == 1  # alle wieder auf demselben Stand
+    assert len(pd.read_csv(tmp_path / "s_equity.csv")) == 2  # keine alten Punkte hinten angehaengt
 
 
 def test_too_short_history_is_reported(tmp_path):
@@ -305,3 +310,86 @@ def test_binance_loads_spot_markets_only():
     from ixbot import data
 
     assert data.make_exchange("binance").options["fetchMarkets"]["types"] == ["spot"]
+
+
+def _fake_archive(monkeypatch, frames):
+    """Binance-Archiv ohne Netz: Monatsdateien bis zum vorletzten Monat, danach Tagesdateien.
+
+    Gibt ein dict zurueck; "ende" ist der letzte schon veroeffentlichte Tag.
+    """
+    from ixbot import data
+
+    frames = {s: df.tz_localize(None) for s, df in frames.items()}
+    until = {"ende": max(df.index[-1] for df in frames.values()).normalize()}
+
+    def load(symbol, timeframe, stamp):
+        p = pd.Period(stamp)
+        if p.end_time.normalize() > until["ende"] or (len(stamp) == 7 and
+                                                      p >= until["ende"].to_period("M") - 1):
+            return None
+        df = frames[symbol].loc[stamp]
+        return None if df.empty else df.assign(timestamp=df.index.as_unit("ms").astype("int64"))
+
+    monkeypatch.setattr(data, "_archive_file", load)
+    return until
+
+
+def _four_hours(n, seed):
+    """Zufallskurse auf 4h, die wie das Archiv gestern um 20 Uhr enden."""
+    df = synth(n, seed)
+    last = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta("4h")
+    df.index = pd.date_range(end=last, periods=n, freq="4h")
+    return df
+
+
+def test_archive_joins_months_and_days(monkeypatch):
+    from ixbot import data
+
+    df = _four_hours(2000, seed=1)
+    _fake_archive(monkeypatch, {"XUSDT": df})
+    got = data.fetch_ohlcv(data.make_exchange("archiv"), "X/USDT", "4h", 1000)
+    pd.testing.assert_frame_equal(got, df.iloc[-1002:], check_names=False, check_freq=False,
+                                  check_index_type=False)
+
+    hole = (df.index[-1] - pd.Timedelta("3D")).normalize()  # ein Tag fehlt noch: davor aufhoeren
+    _fake_archive(monkeypatch, {"XUSDT": df[df.index.normalize() != hole]})
+    got = data.fetch_ohlcv(data.make_exchange("archiv"), "X/USDT", "4h", 1000)
+    assert got.index[-1] == hole - pd.Timedelta("4h")
+
+
+def test_daily_report_equals_one_long_run(tmp_path, monkeypatch):
+    """Jeden Tag einmal kurz laufen ergibt dasselbe Konto wie ein Lauf ueber die ganze Zeit."""
+    import xml.etree.ElementTree as ET
+
+    from ixbot import data, report
+
+    frames = {s.replace("/", ""): _four_hours(4300, seed=k) for k, s in enumerate(report.DEFAULT_SYMBOLS)}
+    until = _fake_archive(monkeypatch, frames)
+    end = until["ende"]
+    start = f"{end - pd.Timedelta('150D'):%Y-%m-%d}"
+    for back in (150, 119, 118, 0):
+        until["ende"] = end - pd.Timedelta(days=back)
+        daily = report.run(data.make_exchange("archiv"), str(tmp_path / "taeglich"), start)
+    once = report.run(data.make_exchange("archiv"), str(tmp_path / "einmal"), start)
+
+    # Das Kursfenster wandert mit, deshalb duerfen sich die Betraege um Cents unterscheiden
+    def what(st):
+        return ([(t["symbol"], t["side"], t["entry_time"], t["exit_time"], t["reason"]) for t in st["trades"]],
+                [(p["symbol"], p["side"], p["entry_time"]) for p in st["positions"]])
+
+    assert what(daily) == what(once) and len(once["trades"]) >= 5 and once["positions"]
+    (t1, y1), (t2, y2) = zip(*daily["curve"]), zip(*once["curve"])
+    assert t1 == t2 and len(set(t2)) == len(t2) and np.allclose(y1, y2, rtol=1e-3)
+
+    total = once["equity"] + once["open_pnl"]
+    text = (tmp_path / "einmal" / "README.md").read_text(encoding="utf-8")
+    assert f"Stand {end:%d.%m.%Y}" in text and f"**{report.de(total)}**" in text
+    assert all(p["symbol"] in text for p in once["positions"])
+    svg = ET.parse(tmp_path / "einmal" / "kurve.svg").getroot()
+    assert [t.text for t in svg.iter("{http://www.w3.org/2000/svg}text")][-1] == report.de(total, 0)
+
+
+def test_german_numbers():
+    from ixbot.report import de
+
+    assert de(1234.5) == "1.234,50" and de(-0.256, 1, True) == "\u22120,3" and de(7, 0, True) == "+7"

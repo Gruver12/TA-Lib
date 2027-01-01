@@ -20,7 +20,9 @@ pip install -r requirements.txt
 python -m ixbot.paper --exchange binance --symbols BTC/USDT ETH/USDT SOL/USDT
 ```
 
-- `--exchange`: jeder ccxt-Name, der genug öffentliche Kerzen liefert (binance, bybit, okx …)
+- `--exchange`: jeder ccxt-Name, der genug öffentliche Kerzen liefert (binance, bybit, okx …),
+  oder `archiv` für das öffentliche Binance-Archiv. Das ist auch dort erreichbar, wo Binance
+  selbst gesperrt ist, hinkt aber einen Tag hinterher.
 - `--equity 10000`: Startkapital (Spielgeld)
 - `--once`: nur ein Durchlauf (z. B. für cron)
 - Zustand liegt in `paper_4h_state.json` und übersteht Neustarts, abgeschlossene Trades stehen
@@ -51,8 +53,28 @@ Die Seite ist nur vom eigenen Rechner aus erreichbar und nutzt dieselben Dateien
 solange dieses Programm läuft; das Browserfenster darf geschlossen werden. Ist die Börse nicht
 erreichbar, versucht er es nach einer Minute erneut.
 
-Die Kurve zeigt den Kontostand inklusive offener Positionen und wird bei jeder Prüfung (einmal
-pro Kerze) fortgeschrieben; der Verlauf liegt in `paper_4h_state_equity.csv`.
+Die Kurve zeigt den Kontostand inklusive offener Positionen mit einem Punkt je Kerze, auch für
+nachgeholte Kerzen; der Verlauf liegt in `paper_4h_state_equity.csv`.
+
+## Ohne eigenen Rechner (GitHub)
+
+`.github/workflows/paper-bot.yml` lässt den Bot jeden Morgen einmal auf GitHub laufen. Danach
+stehen Kontostand, Kurve und offene Positionen auf einer Seite im Branch
+[`paper-stand`](../../tree/paper-stand), die sich auch am Handy lesen lässt.
+
+- Aktiv ist das, sobald die Datei im Branch `main` liegt. Sofort starten: auf GitHub unter
+  „Actions“ → „Paper-Bot“ → „Run workflow“.
+- Die Kurse kommen aus dem Binance-Archiv, der Stand ist also immer der von gestern Abend. Am
+  Ergebnis ändert das praktisch nichts, weil der Bot jede Kerze nachholt. Kleine Abweichungen
+  zum Backtest gibt es trotzdem, denn er rechnet mit den letzten 700 Tagen statt mit allen
+  Kursen: Über drei Jahre waren 101 von 107 Trades identisch.
+- Das Konto beginnt am 01.12.2026 mit 10.000 Spielgeld. Alle Regelprüfungen endeten am
+  30.11.2026, seitdem zeigt sich also, was die Regeln auf unbekannten Kursen wert sind. Es ist
+  unabhängig vom Konto auf dem eigenen Rechner.
+- Bleibt die Seite stehen, unter „Actions“ nachsehen. GitHub schaltet Zeitpläne ab, wenn in
+  einem Repo 60 Tage lang nichts passiert.
+
+Dasselbe von Hand: `python -m ixbot.report --dir stand --start 2026-12-01`
 
 ## Backtest
 
@@ -168,4 +190,5 @@ python -m pytest tests -q
 ```
 
 Geprüft werden u. a.: kein Blick in die Zukunft, korrekte Kontoführung, Stop/TP-Logik,
-Kontogrenze und dass Backtest, Dauerlauf und Betrieb mit Pausen dieselben Trades liefern.
+Kontogrenze und dass Backtest, Dauerlauf, täglicher Lauf und Betrieb mit Pausen dieselben
+Trades liefern.

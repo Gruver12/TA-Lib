@@ -7,3 +7,4 @@ paper_*trades.csv
 *.tmp
 .venv/
 .obsidian/
+stand/

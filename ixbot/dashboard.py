@@ -173,7 +173,7 @@ class Controller:
             if not p:
                 continue
             price = bot.last_price.get(sym) if bot else None
-            open_pnl = p["side"] * (price - p["entry"]) * p["qty"] if price else None
+            open_pnl = p["side"] * (price - p["entry"]) * p["qty"] - p["entry_fee"] if price else None
             positions.append({
                 "symbol": sym, "side": "long" if p["side"] == 1 else "short", "kind": p["kind"],
                 "entry": p["entry"], "stop": p["stop"], "tp": p["tp"], "qty": p["qty"],
@@ -264,7 +264,7 @@ def is_running(port: int) -> bool:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Oberflaeche fuer den IXStrategy-Paper-Bot")
-    ap.add_argument("--exchange", default="binance")
+    ap.add_argument("--exchange", default="binance", help="ccxt-Name (binance, bybit, okx) oder archiv")
     ap.add_argument("--symbols", nargs="+", default=DEFAULT_SYMBOLS)
     ap.add_argument("--timeframe", default="4h", choices=TIMEFRAMES)
     ap.add_argument("--preset", default="standard", choices=list(PRESETS))

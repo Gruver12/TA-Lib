@@ -15,6 +15,8 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
+import pandas as pd
+
 from . import data
 from .backtest import ROW_COLS
 from .config import Config
@@ -47,7 +49,8 @@ def default_files(timeframe: str) -> tuple[str, str]:
 
 class PaperBot:
     def __init__(self, ex, symbols, timeframe, cfg: Config, equity: float,
-                 state_file: str, trades_file: str):
+                 state_file: str, trades_file: str, start: str | None = None):
+        """start: Ein NEUES Konto beginnt mit der ersten Kerze dieses Tages (JJJJ-MM-TT)."""
         self.ex, self.symbols, self.tf, self.cfg = ex, symbols, timeframe, cfg
         self.state_file, self.trades_file = state_file, trades_file
         self.equity_file = os.path.splitext(state_file)[0] + "_equity.csv"
@@ -55,11 +58,16 @@ class PaperBot:
         self.engines = {s: Engine(cfg, self.acc, s) for s in symbols}
         self.last_bar: dict[str, int] = {}
         self.last_price: dict[str, float] = {}
+        self.curve: list = []
         self.start_equity = equity
         self.bars = cfg.ema_major2 * 2 + cfg.range_len // 2
-        # Der Tagesfilter muss das ganze Kerzenfenster abdecken, nicht nur die letzten Tage
-        self.days = max(120, self.bars * ex.parse_timeframe(timeframe) // 86400 + 50)
+        self.tf_ms = ex.parse_timeframe(timeframe) * 1000
+        # Die Tagesrichtung entsteht aus den Kerzen selbst; nur kurze Fenster (15m) brauchen Tageskerzen
+        self.need_daily = cfg.use_daily_filter and self.bars * self.tf_ms < 120 * 86_400_000
         self._load()
+        if start and not self.last_bar:
+            self.last_bar = {s: int(pd.Timestamp(start, tz="UTC").timestamp() * 1000) - self.tf_ms
+                             for s in symbols}
 
     def _load(self) -> None:
         if not os.path.exists(self.state_file):
@@ -69,6 +77,7 @@ class PaperBot:
         self.acc.equity = st["equity"]
         self.start_equity = st.get("start_equity", self.start_equity)
         self.last_bar = st.get("last_bar", {})
+        self.last_price = st.get("last_price", {})
         for s, e in st.get("engines", {}).items():
             if s in self.engines:
                 self.engines[s].restore(e)
@@ -76,7 +85,7 @@ class PaperBot:
 
     def _save(self) -> None:
         st = {"equity": self.acc.equity, "start_equity": self.start_equity,
-              "last_bar": self.last_bar,
+              "last_bar": self.last_bar, "last_price": self.last_price,
               "engines": {s: e.state() for s, e in self.engines.items()}}
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as fh:
@@ -112,19 +121,24 @@ class PaperBot:
                 continue
             for t, r in new.iterrows():
                 bars.setdefault(t, []).append((self.engines[sym], r.to_dict()))
+        newest = max(self.last_bar.values(), default=0)
         for t in sorted(bars):
             for m in process_bar(t, bars[t]):
                 log(m)
-            for eng, _ in bars[t]:
+            for eng, r in bars[t]:
                 self.last_bar[eng.symbol] = int(t.value // 10**6)
+                self.last_price[eng.symbol] = r["close"]
+            if t.value // 10**6 > newest:  # sonst holt nur ein ausgefallener Coin alte Kerzen nach
+                self._mark(t)
         for sym, bar in forming.items():  # frische Signale zum Open der laufenden Kerze fuellen
+            self.last_price[sym] = float(bar["close"])
             m = self.engines[sym].fill_pending(bar.name, float(bar["open"]))
             if m:
                 log(m)
         if forming:
             self._flush_trades()
             self._save()
-            self._snapshot()
+            self._flush_curve()
         return failed
 
     def _load_bars(self, sym: str):
@@ -133,34 +147,34 @@ class PaperBot:
         need = min_bars(self.cfg) + 2  # Vorlauf + eine auswertbare + die laufende Kerze
         if len(df) < need:  # sonst kaeme nie ein Signal, ohne dass man merkt, warum
             raise ValueError(f"Boerse liefert nur {len(df)} Kerzen, gebraucht werden {need}")
-        daily = data.fetch_ohlcv(self.ex, sym, "1d", self.days) if self.cfg.use_daily_filter else None
+        daily = data.fetch_ohlcv(self.ex, sym, "1d", 120) if self.need_daily else None
         forming, closed = df.iloc[-1], df.iloc[:-1]
-        self.last_price[sym] = float(forming["close"])
         f = compute_features(closed, self.cfg, daily)
         last = self.last_bar.get(sym)
         new = f[f.index.as_unit("ms").astype("int64") > last] if last else f.iloc[-1:]
         return new[ROW_COLS], forming
 
     def open_pnl(self) -> float:
-        """Unrealisierter Gewinn/Verlust aller offenen Positionen zum letzten Kurs."""
+        """Gewinn/Verlust aller offenen Positionen zum letzten Kurs, abzueglich Einstiegsgebuehr."""
         total = 0.0
         for sym, eng in self.engines.items():
             p, px = eng.pos, self.last_price.get(sym)
             if p and px:
-                total += p.side * (px - p.entry) * p.qty
+                total += p.side * (px - p.entry) * p.qty - p.entry_fee
         return total
 
-    def _snapshot(self) -> None:
-        """Kontostand inkl. offener Positionen fuer die Verlaufskurve festhalten."""
-        if any(e.pos and s not in self.last_price for s, e in self.engines.items()):
-            return  # nach einem Neustart fehlt noch ein Kurs: keinen falschen Punkt zeichnen
+    def _mark(self, t) -> None:
+        """Punkt der Verlaufskurve: Kontostand inkl. offener Positionen zum Schluss der Kerze t."""
+        if all(s in self.last_price for s, e in self.engines.items() if e.pos):
+            self.curve.append([(t + pd.Timedelta(self.tf_ms, "ms")).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                               round(self.acc.equity + self.open_pnl(), 2)])
+        # sonst fehlt noch ein Kurs (Konto aus einer aelteren Version): keinen falschen Punkt zeichnen
+
+    def _flush_curve(self) -> None:
         new = not os.path.exists(self.equity_file)
         with open(self.equity_file, "a", newline="") as fh:
-            w = csv.writer(fh)
-            if new:
-                w.writerow(["time", "equity"])
-            w.writerow([datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        round(self.acc.equity + self.open_pnl(), 2)])
+            csv.writer(fh).writerows(([["time", "equity"]] if new else []) + self.curve)
+        self.curve.clear()
 
     def status(self) -> str:
         parts = [f"Konto {self.acc.equity:.2f}"]
@@ -189,7 +203,7 @@ class PaperBot:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="IXStrategy Paper-Trading")
-    ap.add_argument("--exchange", default="binance", help="ccxt-Name, z.B. binance, bybit, okx")
+    ap.add_argument("--exchange", default="binance", help="ccxt-Name (binance, bybit, okx) oder archiv")
     ap.add_argument("--symbols", nargs="+", default=["BTC/USDT"])
     ap.add_argument("--timeframe", default="4h")
     ap.add_argument("--equity", type=float, default=10_000.0, help="Startkapital (Spielgeld)")

@@ -17,6 +17,7 @@ aktualisiert: 2027-01-01
 > - Python-Bot für 20 Krypto-Coins auf 4h-Kerzen, handelt nur mit Spielgeld (Start 10.000).
 > - Regeln sind ein eigener Nachbau der „IXStrategy“ aus dem Guidebook. Standard ist „nur Full“: nur der erste Rücksetzer nach einem Trendwechsel, Long und Short.
 > - Oberfläche im Browser zeigt Kontostand, Chart und offene Positionen.
+> - Läuft auch ohne eigenen Rechner: täglich auf GitHub, Ergebnis als Seite im Branch `paper-stand`. Aktiv erst, wenn der Stand in `main` ist.
 > - **Noch kein Vorteil nachgewiesen, der echtes Geld rechtfertigt.** Der Gewinn hängt an wenigen Ausreißern.
 
 ## Vorgaben
@@ -37,7 +38,9 @@ aktualisiert: 2027-01-01
 | Regeln | „nur Full“ auf 4h ist Standard (bis 2027-01-01: v1 auf 1h) | v1 verliert auf fremden Coins, siehe unten |
 | Ausnahme von der eigenen Hürde | „nur Full“ sollte erst ab t-Wert 2 Standard werden, erreicht sind 1,6 | es ist Spielgeld, und v1 zu behalten wäre schlechter; **gilt nicht als bewiesen** |
 | Kontogrenze | alle Coins zusammen höchstens 5 % Risiko und 3x Hebel, sonst fällt der Trade aus | Sicherung, falls alle Coins gleichzeitig kippen |
-| Rechner aus | verpasste Kerzen werden zeitlich geordnet nachgeholt | Ergebnis ist dasselbe wie im Dauerlauf |
+| Rechner aus | verpasste Kerzen werden zeitlich geordnet nachgeholt | praktisch dasselbe Ergebnis wie im Dauerlauf (über drei Jahre 101 von 107 Trades identisch) |
+| Lauf ohne Rechner | jeden Morgen auf GitHub mit Archivkursen (Stand: gestern Abend) | kostet nichts, am Handy lesbar, kein eigener Rechner nötig |
+| Testkonto auf GitHub | beginnt am 01.12.2026, Regeln bleiben unverändert | alle Regelprüfungen endeten am 30.11.2026, ab da ist es ein ehrlicher Test |
 | Coins | feste Liste aus 20 statt Screener | einfacher, gut prüfbar |
 | Multi-Timeframe | eingebaut (`mtf`), aber aus | brachte im Test nichts |
 | Original-Indikatoren | nicht verfügbar, eigener Nachbau | geschlossene TradingView-Skripte |
@@ -61,6 +64,8 @@ Nach Kosten (0,05 % Gebühr + 0,02 % Slippage je Seite). R = riskierter Betrag j
 
 **Die 20 Coins des Bots**, ein Konto, Dez 2023 – Nov 2026: Standard +73,8 % (Rückgang −18,9 %, 106 Trades), v1 −48,7 % (−72,0 %), v2 +29,4 % (−48,4 %).
 
+**Testkonto ab 01.12.2026** (Stand 31.12.2026): 10.195 von 10.000, noch kein beendeter Trade, offen ist INJ Short seit 02.12. Ein Monat mit einem Trade sagt nichts aus.
+
 - Die Ausreißer sind echte Kursbewegungen, keine Datenfehler, aber oft kleine Coins mit Sprüngen von 50 % und mehr in einer Stunde. Echte Ausführung wäre dort schlechter.
 - Einstiege sind selten: bei 20 Coins im Mittel alle 4 Tage, längste Pause 132 Tage.
 - v2 lebt von steigenden Kursen und liegt seit Dez 2024 im Minus (−0,2 R je Trade).
@@ -75,17 +80,19 @@ Nach Kosten (0,05 % Gebühr + 0,02 % Slippage je Seite). R = riskierter Betrag j
 
 ## Nächste Schritte
 
-- [ ] Pull Request mit dem Stand dieser Sitzung (enthält auch die Oberfläche): wartet auf Freigabe
-- [ ] Bot ohne eigenen Rechner laufen lassen: täglich über GitHub mit den Archivkursen
+- [ ] Pull Request mit dem Stand dieser Sitzung nach `main`: wartet auf Freigabe. Erst damit startet der tägliche Lauf auf GitHub.
+- [ ] Nach dem Merge: ersten Lauf von Hand anstoßen (Actions → Paper-Bot) und die Seite prüfen
+- [ ] Testkonto laufen lassen und erst nach vielen Trades bewerten, nicht nach einzelnen Wochen
 - [ ] Neue Regelideen immer zuerst auf der breiten Coin-Liste prüfen, Hürde vorher festlegen
 
 ## Technik
 
 - Code in `ixbot/`, alle Stellschrauben in `ixbot/config.py`, Regeln und Ergebnisse im `README.md`.
 - Start: `start.bat` (Windows) oder `./start.sh`, dann `http://127.0.0.1:8765`.
+- Täglicher Lauf: `.github/workflows/paper-bot.yml` ruft `python -m ixbot.report --dir stand --start 2026-12-01` auf. Von Hand geht das genauso.
 - Regeln vergleichen: `python -m ixbot.research --months 107 --start 2023-12-01`; breiter Test mit `--months 95 --start 2021-01-01 --symbols @configs/coins_breit.txt --baskets 60` (erster Lauf lädt rund 8 Minuten).
 - Tests: `python -m pytest tests -q` (rund 70 s; schneller getrennt mit `-k replay` und `-k "not replay"`).
-- Kurse aus der Cloud: `api.binance.com` ist gesperrt (Fehler 451), das Archiv `data.binance.vision` geht, Tagesdateien bis gestern.
+- Kurse aus der Cloud: `api.binance.com` ist gesperrt (Fehler 451), das Archiv `data.binance.vision` geht (`--exchange archiv`). Tagesdateien erscheinen 2 bis 3,5 Stunden nach Mitternacht UTC, Monatsdateien erst um den 8.
 - Das Repo ist öffentlich: hier keine persönlichen Daten und keinen Kurstext im Wortlaut eintragen.
 
 ## Verlauf
@@ -93,3 +100,4 @@ Nach Kosten (0,05 % Gebühr + 0,02 % Slippage je Seite). R = riskierter Betrag j
 - **2026-12-31** Bot nach dem Guidebook gebaut (PR 1). TradingView verworfen. Regeln auf 20 Coins geprüft, v2 und Permutationstest ergänzt (PR 2). Oberfläche gebaut und auf Positionen und Chart reduziert. Multi-Timeframe ergänzt.
 - **2027-01-01** Auftrag in der alten Sitzung: Oberfläche per Pull Request mergen. Der Lauf wurde dort abgebrochen; die ungesicherten Korrekturen (Binance nur Spot, Fehler je Coin, kein Doppelstart, eigene Python-Umgebung) sind hier übernommen und getestet.
 - **2027-01-01** Neue Sitzung, Auftrag: hier weitermachen und jeden relevanten Prompt in dieser Notiz festhalten. Breiter Test gebaut, Standard auf „nur Full“ 4h umgestellt, Kontogrenze ergänzt, Bot und Backtest laufen jetzt in derselben Reihenfolge.
+- **2027-01-01** `start.bat` mit Windows-Python unter Wine geprüft (nicht auf echtem Windows) und robuster gemacht: ohne Python kommt eine klare Meldung, der erste und der zweite Start klappen. Täglichen Lauf über GitHub samt Statusseite gebaut und komplett nachgespielt: erster Lauf, Wiederholung und elf Tage Pause ergeben bis auf Cents dasselbe Konto.
