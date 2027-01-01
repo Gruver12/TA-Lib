@@ -1,4 +1,4 @@
-"""Backtest: python -m ixbot.backtest --symbol BTCUSDT --timeframe 1h --months 12"""
+"""Backtest: python -m ixbot.backtest --symbol BTCUSDT --timeframe 4h --months 36"""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .config import Config
-from .engine import Account, Engine
+from .engine import Account, Engine, process_bar
 from .strategy import compute_features
 
 ROW_COLS = ["open", "high", "low", "close", "atr", "st_line", "st_dir", "ema_trail",
@@ -32,6 +32,38 @@ def run_backtest(df: pd.DataFrame, cfg: Config, equity: float = 10_000.0,
         curve[i] = acc.equity + (p.side * (row["close"] - p.entry) * p.qty - p.entry_fee if p else 0.0)
     trades = pd.DataFrame(acc.trades)
     return trades, pd.Series(curve, index=idx)[first:]
+
+
+def run_portfolio(frames: dict, cfg: Config, equity: float = 10_000.0, start=None):
+    """Alle Coins auf EINEM Konto, Kerze fuer Kerze wie der Paper-Bot.
+
+    frames: {Coin: OHLC-Kerzen}; Kerzen mit fertigen Signalen (compute_features) werden direkt
+    benutzt. Gibt (Trades, Kontoverlauf inkl. offener Positionen, Anzahl Positionen) zurueck.
+    """
+    acc = Account(equity=equity)
+    engines = [Engine(cfg, acc, s) for s in frames]
+    feats = [d if "sig" in d else compute_features(d, cfg) for d in frames.values()]
+    idx = pd.DatetimeIndex(sorted(set().union(*(f.index for f in feats))))
+    arrs = [f[ROW_COLS].reindex(idx).to_numpy() for f in feats]
+    has_bar = [~np.isnan(a[:, 0]) for a in arrs]
+    has_sig = [b & (a[:, ROW_COLS.index("sig")] != 0) for a, b in zip(arrs, has_bar)]
+    close = ROW_COLS.index("close")
+    last = [0.0] * len(engines)
+    first = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start)))
+    curve, n_open = np.full(len(idx), float(equity)), np.zeros(len(idx), dtype=int)
+    for i in range(first, len(idx)):
+        rows = [(e, dict(zip(ROW_COLS, arrs[k][i]))) for k, e in enumerate(engines)
+                if has_bar[k][i] and (e.pos or e.pending or has_sig[k][i])]
+        if rows:
+            process_bar(idx[i], rows)
+        curve[i] = acc.equity
+        for k, e in enumerate(engines):
+            if e.pos:
+                last[k] = arrs[k][i, close] if has_bar[k][i] else last[k]
+                curve[i] += e.pos.side * (last[k] - e.pos.entry) * e.pos.qty - e.pos.entry_fee
+                n_open[i] += 1
+    return (pd.DataFrame(acc.trades), pd.Series(curve, index=idx)[first:],
+            pd.Series(n_open, index=idx)[first:])
 
 
 def summarize(trades: pd.DataFrame, curve: pd.Series) -> dict:
@@ -70,8 +102,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="IXStrategy-Backtest")
     ap.add_argument("--csv", help="eigene OHLCV-CSV (timestamp,open,high,low,close,volume)")
     ap.add_argument("--symbol", default="BTCUSDT")
-    ap.add_argument("--timeframe", default="1h")
-    ap.add_argument("--months", type=int, default=12)
+    ap.add_argument("--timeframe", default="4h")
+    ap.add_argument("--months", type=int, default=36, help="inkl. Vorlauf (auf 4h rund 9 Monate)")
     ap.add_argument("--config")
     ap.add_argument("--equity", type=float, default=10_000.0)
     ap.add_argument("--out", help="Trades als CSV speichern")

@@ -29,15 +29,18 @@ class Config:
     max_entry_dist_atr: float = 2.0 # Schlusskurs max. so weit vom SuperTrend entfernt
     range_max: float = 85.0         # Long nur wenn Range <= 85 % (Short: >= 15 %)
     use_daily_filter: bool = True   # "Nie gegen den Daily-Dot handeln"
+    mtf: str = ""                   # zusaetzliche Trend-Zeitrahmen, z. B. "4h" oder "2h,4h"
     use_moneyflow: bool = True      # MoneyFlow muss stuetzen (>0 oder drehend)
     swing_atr: float = 3.0          # Naehe zu EMA800/1600 fuer "Swing Retrace"
-    trade_swing: bool = True        # Swing-Retraces nahe EMA800/1600 handeln
-    trade_late: bool = True         # Late-Trend-Entries handeln (kleiner, harter ST-Exit)
+    # Standard handelt nur "full" (erster Retrace nach dem Trendwechsel), siehe README
+    trade_swing: bool = False       # Swing-Retraces nahe EMA800/1600 handeln
+    trade_late: bool = False        # Late-Trend-Entries handeln (kleiner, harter ST-Exit)
 
     # --- Risiko & Management (Kap. 4/12) ---
     risk_pct: float = 1.0           # % des Kontos, die pro Trade riskiert werden
     late_size_factor: float = 0.5   # Late-Entries: halbe Groesse
-    max_leverage: float = 5.0       # Obergrenze Positionswert / Konto
+    max_open_risk_pct: float = 5.0  # alle Coins zusammen: hoechstens so viel % des Kontos im Risiko
+    max_leverage: float = 3.0       # alle Coins zusammen: Obergrenze Positionswert / Konto
     stop_buffer_atr: float = 0.25   # Stop etwas hinter SuperTrend / EMA
     min_stop_atr: float = 1.0       # Stop mindestens so weit weg (sonst fressen Gebuehren das R)
     max_stop_atr: float = 8.0       # Setups mit absurd weitem Stop auslassen

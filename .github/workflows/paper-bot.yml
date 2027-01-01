@@ -1,0 +1,41 @@
+# Laesst den Paper-Bot jeden Morgen einmal laufen, ganz ohne eigenen Rechner. Nur Spielgeld.
+# Kontostand, Kurve und offene Positionen stehen danach im Branch "paper-stand".
+name: Paper-Bot
+
+on:
+  schedule:
+    - cron: "37 5 * * *"  # UTC; die Archivkurse des Vortags sind bis etwa 03:30 da
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-bot
+
+jobs:
+  lauf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Letzten Stand holen
+        run: |
+          if git fetch --depth 1 origin paper-stand:paper-stand; then
+            git worktree add stand paper-stand
+          else
+            git worktree add --orphan -b paper-stand stand
+          fi
+      - name: Bot laufen lassen
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -q -r requirements.txt
+          .venv/bin/python -m ixbot.report --dir stand --start 2026-12-01
+      - name: Stand sichern
+        run: |
+          cd stand
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -q -m "Stand $(date -u +%F)"
+          git push origin paper-stand

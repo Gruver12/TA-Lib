@@ -8,12 +8,6 @@ from .strategy import KINDS
 
 
 @dataclass
-class Account:
-    equity: float = 10_000.0
-    trades: list = field(default_factory=list)
-
-
-@dataclass
 class Position:
     symbol: str
     side: int
@@ -29,11 +23,31 @@ class Position:
     be_done: bool = False
 
 
+@dataclass
+class Account:
+    """Ein Konto fuer alle Coins; jede Engine meldet sich hier an."""
+    equity: float = 10_000.0
+    trades: list = field(default_factory=list)
+    engines: list = field(default_factory=list, repr=False)
+
+    def positions(self) -> list[Position]:
+        return [e.pos for e in self.engines if e.pos]
+
+    def open_risk(self) -> float:
+        """Verlust, wenn jetzt alle Stops greifen. Ein Stop im Gewinn zaehlt als 0."""
+        return sum(max(0.0, p.side * (p.entry - p.stop) * p.qty) for p in self.positions())
+
+    def exposure(self) -> float:
+        """Summe aller Positionswerte zum Einstiegskurs."""
+        return sum(p.entry * p.qty for p in self.positions())
+
+
 class Engine:
     def __init__(self, cfg: Config, account: Account, symbol: str = ""):
         self.cfg, self.acc, self.symbol = cfg, account, symbol
         self.pos: Position | None = None
         self.pending: dict | None = None
+        account.engines.append(self)
 
     # ---- Zustand speichern/laden (Paper-Trading) ----
     def state(self) -> dict:
@@ -97,8 +111,13 @@ class Engine:
         if risk <= 0 or self.acc.equity <= 0:
             return None
         factor = cfg.late_size_factor if pd_["kind"] == "late" else 1.0
-        qty = self.acc.equity * cfg.risk_pct / 100 * factor / risk
-        qty = min(qty, self.acc.equity * cfg.max_leverage / px)
+        acc = self.acc
+        qty = acc.equity * cfg.risk_pct / 100 * factor / risk
+        qty = min(qty, acc.equity * cfg.max_leverage / px)
+        # Coins fallen oft gemeinsam, darum zaehlen hier alle offenen Positionen zusammen
+        if (acc.open_risk() + qty * risk > acc.equity * cfg.max_open_risk_pct / 100 + 1e-6
+                or acc.exposure() + qty * px > acc.equity * cfg.max_leverage + 1e-6):
+            return f"{t} {self.symbol} ausgelassen: Risikogrenze des Kontos erreicht"
         tp_r = {"late": cfg.tp_r_late, "swing": cfg.tp_r_swing, "full": cfg.tp_r_full}[pd_["kind"]]
         fee = qty * px * cfg.fee_pct / 100
         self.pos = Position(self.symbol, s, pd_["kind"], px, pd_["stop"], risk, qty,
@@ -123,3 +142,15 @@ class Engine:
         self.pos = None
         return (f"{t} {p.symbol} CLOSE {reason} @ {px:.6g} pnl {pnl:+.2f} ({r:+.2f}R) "
                 f"equity {self.acc.equity:.2f}")
+
+
+def process_bar(t, rows: list) -> list[str]:
+    """Eine abgeschlossene Kerze fuer alle Coins eines Kontos. rows: [(Engine, Kerze), ...]
+
+    Erst werden ueberall die wartenden Signale zum Eroeffnungskurs gefuellt, dann die
+    Schlusskurse ausgewertet. Backtest und Paper-Bot laufen dadurch in derselben Reihenfolge.
+    """
+    msgs = [e.fill_pending(t, r["open"]) for e, r in rows]
+    for e, r in rows:
+        msgs += e.on_bar(t, r)
+    return [m for m in msgs if m]
