@@ -1,0 +1,143 @@
+{
+ "equity": 10000.0,
+ "start_equity": 10000.0,
+ "last_bar": {
+  "BTC/USDT": 1798732800000,
+  "ETH/USDT": 1798732800000,
+  "SOL/USDT": 1798732800000,
+  "BNB/USDT": 1798732800000,
+  "XRP/USDT": 1798732800000,
+  "DOGE/USDT": 1798732800000,
+  "AVAX/USDT": 1798732800000,
+  "LINK/USDT": 1798732800000,
+  "ADA/USDT": 1798732800000,
+  "DOT/USDT": 1798732800000,
+  "LTC/USDT": 1798732800000,
+  "ATOM/USDT": 1798732800000,
+  "NEAR/USDT": 1798732800000,
+  "UNI/USDT": 1798732800000,
+  "AAVE/USDT": 1798732800000,
+  "TRX/USDT": 1798732800000,
+  "BCH/USDT": 1798732800000,
+  "ETC/USDT": 1798732800000,
+  "FIL/USDT": 1798732800000,
+  "INJ/USDT": 1798732800000
+ },
+ "last_price": {
+  "BTC/USDT": 49382.95,
+  "ETH/USDT": 1599.62,
+  "SOL/USDT": 59.81,
+  "BNB/USDT": 463.6,
+  "XRP/USDT": 0.7398,
+  "DOGE/USDT": 0.04614,
+  "AVAX/USDT": 5.513,
+  "LINK/USDT": 7.408,
+  "ADA/USDT": 0.1247,
+  "DOT/USDT": 0.522,
+  "LTC/USDT": 40.0,
+  "ATOM/USDT": 0.953,
+  "NEAR/USDT": 2.502,
+  "UNI/USDT": 4.799,
+  "AAVE/USDT": 94.66,
+  "TRX/USDT": 0.2864,
+  "BCH/USDT": 183.8,
+  "ETC/USDT": 4.65,
+  "FIL/USDT": 0.4539,
+  "INJ/USDT": 4.988
+ },
+ "engines": {
+  "BTC/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "ETH/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "SOL/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "BNB/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "XRP/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "DOGE/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "AVAX/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "LINK/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "ADA/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "DOT/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "LTC/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "ATOM/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "NEAR/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "UNI/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "AAVE/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "TRX/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "BCH/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "ETC/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "FIL/USDT": {
+   "pos": null,
+   "pending": null
+  },
+  "INJ/USDT": {
+   "pos": {
+    "symbol": "INJ/USDT",
+    "side": -1,
+    "kind": "full",
+    "entry": 6.068786,
+    "stop": 5.389944044966438,
+    "risk": 0.5531684329088211,
+    "qty": 180.77676535906565,
+    "tp": 0.0,
+    "entry_time": "2026-12-02 00:00:00+00:00",
+    "risk_amount": 100.0,
+    "entry_fee": 0.5485477513681914,
+    "be_done": true
+   },
+   "pending": null
+  }
+ }
+}
