@@ -84,3 +84,16 @@ def daily_direction(df: pd.DataFrame, period: int, mult: float,
     d = d.shift(1)  # Tag D wird erst ab D+1 verwendet
     out = d.reindex(df.index.union(d.index)).ffill().reindex(df.index)
     return out.fillna(0).astype(int)
+
+
+def htf_direction(df: pd.DataFrame, rule: str, period: int, mult: float) -> pd.Series:
+    """SuperTrend-Richtung der letzten ABGESCHLOSSENEN Kerze eines hoeheren Zeitrahmens
+    (z. B. "4h"), aus df hochgerechnet und auf df.index gelegt."""
+    htf = df.resample(rule).agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
+    if len(htf) < period + 2:
+        return pd.Series(0, index=df.index)
+    _, d = supertrend(htf, period, mult)
+    d = d.shift(1)  # Kerze erst nach ihrem Schluss verwenden
+    out = d.reindex(df.index.union(d.index)).ffill().reindex(df.index)
+    return out.fillna(0).astype(int)

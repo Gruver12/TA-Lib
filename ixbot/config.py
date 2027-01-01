@@ -29,6 +29,7 @@ class Config:
     max_entry_dist_atr: float = 2.0 # Schlusskurs max. so weit vom SuperTrend entfernt
     range_max: float = 85.0         # Long nur wenn Range <= 85 % (Short: >= 15 %)
     use_daily_filter: bool = True   # "Nie gegen den Daily-Dot handeln"
+    mtf: str = ""                   # zusaetzliche Trend-Zeitrahmen, z. B. "4h" oder "2h,4h"
     use_moneyflow: bool = True      # MoneyFlow muss stuetzen (>0 oder drehend)
     swing_atr: float = 3.0          # Naehe zu EMA800/1600 fuer "Swing Retrace"
     trade_swing: bool = True        # Swing-Retraces nahe EMA800/1600 handeln

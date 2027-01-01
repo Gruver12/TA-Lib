@@ -111,3 +111,47 @@ def test_paper_loop_replay_and_restart(tmp_path):
     bot2, trades2 = _replay(tmp_path, "b", restart_at=2700)
     assert len(trades2) == len(trades)
     assert abs(bot2.acc.equity - bot.acc.equity) < 1e-6
+
+
+def test_dashboard_api(tmp_path):
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from ixbot.dashboard import Controller, serve
+
+    ctl = Controller("binance", ["BTC/USDT"], "1h", "standard", 10_000.0,
+                     str(tmp_path / "s.json"), str(tmp_path / "t.csv"),
+                     exchange_factory=lambda name: (_ for _ in ()).throw(RuntimeError("kein Netz")))
+    srv = serve(ctl, 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        st = json.load(urllib.request.urlopen(base + "/api/status"))
+        assert st["equity"] == 10_000 and not st["running"] and st["trades"] == []
+        assert b"ixbot" in urllib.request.urlopen(base + "/").read()
+
+        def post(path, body, headers):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers=headers)
+            try:
+                return urllib.request.urlopen(req).status
+            except urllib.error.HTTPError as exc:
+                return exc.code
+
+        assert post("/api/start", {}, {}) == 403  # ohne eigenen Header abgelehnt
+        bad = {"symbols": ["kaputt"], "timeframe": "1h", "preset": "standard"}
+        assert post("/api/start", bad, {"X-IXBot": "1"}) == 400
+        assert post("/api/start", {}, {"X-IXBot": "1"}) == 200
+        import time
+        for _ in range(50):
+            if ctl.error:
+                break
+            time.sleep(0.1)
+        st = json.load(urllib.request.urlopen(base + "/api/status"))
+        assert "kein Netz" in st["error"] and st["running"]  # versucht es weiter
+        ctl.stop()
+        ctl.thread.join(5)
+        assert not ctl.running
+    finally:
+        srv.shutdown()

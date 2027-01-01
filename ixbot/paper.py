@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from . import data
@@ -24,8 +25,13 @@ TRADE_FIELDS = ["symbol", "side", "kind", "entry_time", "exit_time", "entry", "e
                 "qty", "pnl", "r", "reason", "equity"]
 
 
+LOG_LINES: deque = deque(maxlen=200)  # fuer die Oberflaeche (ixbot.dashboard)
+
+
 def log(msg: str) -> None:
-    print(f"[{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+    line = f"[{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S}] {msg}"
+    LOG_LINES.append(line)
+    print(line, flush=True)
 
 
 class PaperBot:
@@ -33,9 +39,12 @@ class PaperBot:
                  state_file: str, trades_file: str):
         self.ex, self.symbols, self.tf, self.cfg = ex, symbols, timeframe, cfg
         self.state_file, self.trades_file = state_file, trades_file
+        self.equity_file = os.path.splitext(state_file)[0] + "_equity.csv"
         self.acc = Account(equity=equity)
         self.engines = {s: Engine(cfg, self.acc, s) for s in symbols}
         self.last_bar: dict[str, int] = {}
+        self.last_price: dict[str, float] = {}
+        self.start_equity = equity
         self.bars = cfg.ema_major2 * 2 + cfg.range_len // 2
         self._load()
 
@@ -45,6 +54,7 @@ class PaperBot:
         with open(self.state_file) as fh:
             st = json.load(fh)
         self.acc.equity = st["equity"]
+        self.start_equity = st.get("start_equity", self.start_equity)
         self.last_bar = st.get("last_bar", {})
         for s, e in st.get("engines", {}).items():
             if s in self.engines:
@@ -52,7 +62,8 @@ class PaperBot:
         log(f"Zustand geladen: Konto {self.acc.equity:.2f}")
 
     def _save(self) -> None:
-        st = {"equity": self.acc.equity, "last_bar": self.last_bar,
+        st = {"equity": self.acc.equity, "start_equity": self.start_equity,
+              "last_bar": self.last_bar,
               "engines": {s: e.state() for s, e in self.engines.items()}}
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as fh:
@@ -77,6 +88,7 @@ class PaperBot:
             df = data.fetch_ohlcv(self.ex, sym, self.tf, self.bars)
             daily = data.fetch_ohlcv(self.ex, sym, "1d", 120) if self.cfg.use_daily_filter else None
             forming, closed = df.iloc[-1], df.iloc[:-1]
+            self.last_price[sym] = float(forming["close"])
             f = compute_features(closed, self.cfg, daily)
             last = self.last_bar.get(sym)
             new = f[f.index.as_unit("ms").astype("int64") > last] if last else f.iloc[-1:]
@@ -93,6 +105,26 @@ class PaperBot:
                 log(m)
             self._flush_trades()
             self._save()
+        self._snapshot()
+
+    def open_pnl(self) -> float:
+        """Unrealisierter Gewinn/Verlust aller offenen Positionen zum letzten Kurs."""
+        total = 0.0
+        for sym, eng in self.engines.items():
+            p, px = eng.pos, self.last_price.get(sym)
+            if p and px:
+                total += p.side * (px - p.entry) * p.qty
+        return total
+
+    def _snapshot(self) -> None:
+        """Kontostand inkl. offener Positionen fuer die Verlaufskurve festhalten."""
+        new = not os.path.exists(self.equity_file)
+        with open(self.equity_file, "a", newline="") as fh:
+            w = csv.writer(fh)
+            if new:
+                w.writerow(["time", "equity"])
+            w.writerow([datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        round(self.acc.equity + self.open_pnl(), 2)])
 
     def status(self) -> str:
         parts = [f"Konto {self.acc.equity:.2f}"]

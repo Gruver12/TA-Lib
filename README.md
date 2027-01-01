@@ -30,6 +30,25 @@ Der Bot wertet nur **abgeschlossene** Kerzen aus (wie „Once Per Bar Close“ i
 füllt ein Signal zum Eröffnungskurs der nächsten Kerze. Stops und Take-Profits werden
 ebenfalls erst bei Kerzenschluss anhand von Hoch/Tief geprüft.
 
+## Oberfläche (einfachster Start)
+
+```bash
+python -m ixbot.dashboard
+```
+
+Unter Windows genügt ein Doppelklick auf `start.bat`, unter macOS/Linux `./start.sh`.
+
+Der Bot startet sofort mit 20 Coins auf 1h (Standardregeln) und öffnet
+`http://127.0.0.1:8765` im Browser. Die Seite zeigt Kontostand, Kontoverlauf und offene
+Positionen; einzustellen gibt es nichts. Sie ist nur vom eigenen Rechner aus erreichbar und
+nutzt dieselben Dateien wie `ixbot.paper` (`paper_state.json`, `paper_trades.csv`) – beide
+Programme also nicht gleichzeitig laufen lassen. Der Bot läuft nur, solange dieses Programm
+läuft; das Browserfenster darf geschlossen werden. Ist die Börse nicht erreichbar, versucht er
+es von selbst erneut.
+
+Die Kurve zeigt den Kontostand inklusive offener Positionen und wird bei jeder Prüfung (einmal
+pro Kerze) fortgeschrieben; der Verlauf liegt in `paper_state_equity.csv`.
+
 ## Backtest
 
 ```bash
@@ -61,6 +80,12 @@ Einstiegsarten: **full** = erster Retrace nach Kreuzen von EMA800 und EMA1600,
 
 Alle Werte stehen in `ixbot/config.py` und lassen sich per JSON überschreiben
 (`--config meine.json`, z. B. `{"trade_late": false, "risk_pct": 0.5}`).
+
+Zusätzliche Trend-Zeitrahmen (Multi-Timeframe) lassen sich mit `"mtf": "4h"` oder
+`"mtf": "2h,4h"` zuschalten: Dann wird nur gehandelt, wenn der SuperTrend auf allen genannten
+Zeitrahmen in Handelsrichtung zeigt. Standard ist aus – im Test (20 Coins, 24 Monate Training)
+fielen dadurch rund 30 % der Trades weg, das Ergebnis je Trade blieb aber gleich (−0,06 R
+statt −0,07 R). Der Tagesfilter ist unabhängig davon immer aktiv.
 
 Nicht umgesetzt, weil das Guidebook dafür keine eindeutigen Regeln nennt: Order Blocks, FVGs,
 Vector Candles, Divergenzen, Screener/Terminal, Gegen-Trend-Signale (White/Gray), Nachkaufen.
