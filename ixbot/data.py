@@ -85,6 +85,16 @@ def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "
     return load_csv(cache)
 
 
+def segments(df: pd.DataFrame, min_len: int = 1) -> list[pd.DataFrame]:
+    """Kursreihe an Bruechen trennen: Wurde ein Coin umgestellt oder neu ausgegeben (LUNA 2022),
+    laeuft das Kuerzel mit einem ganz anderen Kurs weiter. Das ist kein Gewinn, sondern ein neuer Coin.
+    """
+    jump = df["open"] / df["close"].shift()
+    gap = df.index.to_series().diff() > pd.Timedelta("3D")
+    part = ((jump > 2) | (jump < 0.5) | gap).cumsum()
+    return [g for _, g in df.groupby(part) if len(g) >= min_len]
+
+
 class Archive:
     """Binance-Archiv als Kursquelle fuer den Paper-Bot (--exchange archiv).
 

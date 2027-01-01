@@ -394,3 +394,60 @@ def test_german_numbers():
     from ixbot.report import de
 
     assert de(1234.5) == "1.234,50" and de(-0.256, 1, True) == "\u22120,3" and de(7, 0, True) == "+7"
+
+
+def _days(n=900, coins=4, seed=5):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2022-01-01", periods=n, freq="1D", tz="UTC")
+    return pd.DataFrame(100 * np.exp(rng.normal(0.001, 0.04, (n, coins)).cumsum(axis=0)),
+                        index=idx, columns=list("ABCD")[:coins])
+
+
+def test_trend_has_no_lookahead():
+    from ixbot.trend import simulate
+
+    close, start = _days(), pd.Timestamp("2022-06-01", tz="UTC")
+    full, _ = simulate(close, start)
+    part, _ = simulate(close.iloc[:600], start)
+    assert full.index[0] == start - pd.Timedelta("1D") and full.std() > 0
+    assert np.allclose(full[:len(part)], part, rtol=1e-12)
+
+
+def test_trend_buys_strength_and_sells_weakness():
+    from ixbot.trend import simulate
+
+    wiggle = 1 + 0.01 * (-1.0) ** np.arange(500)  # sonst waere die Schwankung null
+    close = pd.DataFrame({"UP": np.geomspace(1, 20, 500) * wiggle, "DOWN": np.geomspace(20, 1, 500) * wiggle},
+                         index=pd.date_range("2024-01-01", periods=500, freq="1D", tz="UTC"))
+    curve, pos = simulate(close, pd.Timestamp("2024-06-01", tz="UTC"))
+    assert [p["symbol"] for p in pos] == ["UP"] and pos[0]["open_pnl"] > 0
+    assert curve.iloc[-1] > curve.iloc[0]
+    # derselbe Anstieg, danach Absturz: am Ende ist alles verkauft und Geld auf dem Konto
+    crash = close[["UP"]].copy()
+    crash.iloc[-60:, 0] = crash.iloc[-61, 0] * np.geomspace(0.98, 0.1, 60)
+    curve, pos = simulate(crash, pd.Timestamp("2024-06-01", tz="UTC"))
+    assert pos == [] and curve.iloc[-1] == curve.iloc[-20] > 0
+
+
+def test_trend_never_uses_leverage_and_survives_delisting():
+    from ixbot.config import TrendConfig
+    from ixbot.trend import simulate, targets
+
+    close, start = _days(), pd.Timestamp("2022-06-01", tz="UTC")
+    greedy = TrendConfig(vol_target_pct=500, max_size=50, min_coins=1)
+    assert targets(close, greedy).sum(axis=1).max() <= 1 + 1e-9
+    close.iloc[700:, 0] = np.nan  # Coin A wird ausgelistet
+    curve, pos = simulate(close, start, cfg=greedy)
+    assert curve.notna().all() and "A" not in [p["symbol"] for p in pos]
+
+
+def test_reissued_coin_counts_as_a_new_one():
+    """LUNA 2022: dasselbe Kuerzel, nach einer Pause der 20.000-fache Kurs. Kein Gewinn."""
+    from ixbot import data
+
+    df = synth(600)
+    assert len(data.segments(df)) == 1
+    new = df.iloc[300:] * 20_000
+    new.index += pd.Timedelta("18D")
+    old, fresh = data.segments(pd.concat([df.iloc[:300], new]))
+    assert len(old) == len(fresh) == 300 and fresh.index[0] == new.index[0]

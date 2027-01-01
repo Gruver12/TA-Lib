@@ -5,7 +5,8 @@
 
 Zwei Abschnitte: Auf den ersten 2/3 darf man Regeln vergleichen, das letzte Drittel ist der
 Blindtest (nur einmal ansehen). Das gemeinsame Konto rechnet wie der Paper-Bot; mit --baskets
-bekommt jede zufaellige Gruppe aus 20 Coins ein eigenes. Der Permutationstest (--perms) mischt
+bekommt jede zufaellige Gruppe aus Coins ein eigenes. Zum Vergleich laufen auf denselben Coins die
+Trendfolge (trend.py), halb/halb und blosses Halten mit. Der Permutationstest (--perms) mischt
 die Kerzen (bar_permute.py) und prueft, ob das echte Ergebnis besser ist als auf Zufallskursen
 mit gleicher Drift und Schwankung.
 """
@@ -24,24 +25,29 @@ from . import data
 from .backtest import ROW_COLS, run_portfolio
 from .config import Config
 from .strategy import compute_features, min_bars
+from .trend import simulate
 
 DEFAULT_SYMBOLS = ("BTC ETH SOL BNB XRP DOGE AVAX LINK ADA DOT LTC ATOM NEAR UNI AAVE "
                    "TRX BCH ETC FIL INJ").split()
-BASKET = 20  # so viele Coins handelt der Bot
 
 
-def _prepare(args) -> str | None:
-    """Signale eines Coins einmal berechnen und ablegen (None: zu wenig Historie)."""
+def _prepare(args) -> list[str]:
+    """Signale eines Coins einmal berechnen und ablegen (leer: zu wenig Historie)."""
     sym, tf, months, cfg, start, perm, tmp = args
     df = data.binance_archive(sym + "USDT", tf, months)[["open", "high", "low", "close"]]
-    if perm:
-        from bar_permute import get_permutation  # liegt im Repo-Hauptordner
-        df = get_permutation(df, seed=perm * 1000 + sum(map(ord, sym)))
-    if len(df) <= min_bars(cfg) or df.index[-1] < start:
-        return None
-    f = compute_features(df, cfg)[ROW_COLS]
-    f[f.index >= start].to_pickle(os.path.join(tmp, sym + ".pkl"))
-    return sym
+    names = []
+    for k, part in enumerate(data.segments(df, min_bars(cfg) + 1)):
+        if part.index[-1] < start:
+            continue
+        if perm:
+            from bar_permute import get_permutation  # liegt im Repo-Hauptordner
+            part = get_permutation(part, seed=perm * 1000 + sum(map(ord, sym)))
+        name = f"{sym}#{k + 1}" if k else sym
+        f = compute_features(part, cfg)[ROW_COLS]
+        f[f.index >= start].to_pickle(os.path.join(tmp, name + ".pkl"))
+        part["close"].resample("1D").last().to_pickle(os.path.join(tmp, name + ".day"))
+        names.append(name)
+    return names
 
 
 def _trade(args):
@@ -50,6 +56,15 @@ def _trade(args):
     trades, curve, n_open = run_portfolio(
         {s: pd.read_pickle(os.path.join(tmp, s + ".pkl")) for s in syms}, cfg)
     return trades, curve.resample("1D").last(), int(n_open.max())
+
+
+def _compare(args):
+    """Vergleichsmassstaebe auf denselben Coins: Trendfolge und einfach alles halten."""
+    syms, start, tmp = args
+    close = pd.DataFrame({s: pd.read_pickle(os.path.join(tmp, s + ".day")) for s in syms}).asfreq("1D")
+    trend, _ = simulate(close, max(start, close.index[1]))
+    hold = close[close.index >= start].pct_change(fill_method=None).mean(axis=1).fillna(0)
+    return trend[trend.index >= start], (1 + hold).cumprod()
 
 
 def evaluate(res: list, lo, hi) -> dict:
@@ -73,18 +88,23 @@ def evaluate(res: list, lo, hi) -> dict:
     return {k: float(v) if isinstance(v, np.floating) else v for k, v in out.items()}
 
 
-def account(res: list) -> str:
+def account(name: str, curves: list) -> str:
     """Ein Konto fuer alle Coins: Was waere mit dem Geld passiert? Bei mehreren Gruppen der Median."""
-    ret = np.array([100 * (c.iloc[-1] / c.iloc[0] - 1) for _, c, _ in res])
-    dd = np.median([100 * (c / c.cummax() - 1).min() for _, c, _ in res])
-    text = (f"{np.median(ret):+.1f} %, groesster Rueckgang {dd:.1f} %, "
-            f"{np.median([len(t) for t, _, _ in res]):.0f} Trades, "
-            f"bis zu {np.median([n for _, _, n in res]):.0f} Positionen")
-    if len(res) == 1:
-        return "Ein Konto: " + text
-    q1, q3 = np.percentile(ret, [25, 75])
-    return (f"{len(res)} Zufallsgruppen zu {BASKET} Coins, je ein Konto, Median: {text}; "
-            f"mittlere Haelfte {q1:+.0f} bis {q3:+.0f} %, im Plus {(ret > 0).sum()}/{len(res)}")
+    rows = []
+    for c in curves:
+        day = c.pct_change().dropna()
+        month = (1 + day).resample("ME").prod() - 1
+        total, years = c.iloc[-1] / c.iloc[0], (c.index[-1] - c.index[0]).days / 365
+        rows.append((100 * (total - 1), 100 * (total ** (1 / years) - 1), 100 * (c / c.cummax() - 1).min(),
+                     day.mean() / day.std() * np.sqrt(365), month.mean() / month.std() * np.sqrt(len(month))))
+    ret, year, dd, sharpe, t = np.median(rows, axis=0)
+    return (f"{name:22s} {ret:+7.1f} % ({year:+5.1f} % im Jahr), Rueckgang {dd:6.1f} %, Sharpe {sharpe:5.2f}, "
+            f"t-Wert {t:5.2f}, im Plus {sum(r[0] > 0 for r in rows)}/{len(rows)}")
+
+
+def half(a: pd.Series, b: pd.Series) -> pd.Series:
+    """Zwei Konten zu gleichen Teilen, taeglich ausgeglichen."""
+    return (1 + a.pct_change().add(b.pct_change(), fill_value=0).fillna(0) / 2).cumprod()
 
 
 def main() -> None:
@@ -95,7 +115,8 @@ def main() -> None:
     ap.add_argument("--months", type=int, default=60, help="so viel Historie laden, inkl. Vorlauf")
     ap.add_argument("--start", help="Trades erst ab diesem Datum (JJJJ-MM-TT), davor nur Vorlauf")
     ap.add_argument("--configs", nargs="*", default=[], help="JSON-Dateien; Standardregeln laufen immer mit")
-    ap.add_argument("--baskets", type=int, default=0, help="Anzahl Zufallsgruppen aus 20 Coins")
+    ap.add_argument("--baskets", type=int, default=0, help="Anzahl Zufallsgruppen")
+    ap.add_argument("--size", type=int, default=20, help="Coins je Zufallsgruppe (der Bot handelt 20)")
     ap.add_argument("--perms", type=int, default=0, help="Anzahl Permutationen (0 = aus)")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
@@ -112,7 +133,7 @@ def main() -> None:
 
             def prepare(perm=0):
                 jobs = [(s, a.timeframe, a.months, cfg, lo, perm, tmp) for s in a.symbols]
-                return [s for s in pool.map(_prepare, jobs, chunksize=1) if s]
+                return sum(pool.map(_prepare, jobs, chunksize=1), [])
 
             def trade(groups):
                 return pool.map(_trade, [(g, cfg, tmp) for g in groups], chunksize=1)
@@ -121,9 +142,20 @@ def main() -> None:
             single = trade([[s] for s in syms])
             for label, x, y in (("erste 2/3", lo, cut), ("letztes 1/3", cut, hi), ("alles", lo, hi)):
                 print(f"{label:11s}", evaluate(single, x, y))
-            groups = [np.random.default_rng(k).choice(syms, BASKET, replace=False)
-                      for k in range(a.baskets)]
-            print(account(trade(groups or [syms])))
+            groups = [np.random.default_rng(k).choice(syms, a.size, replace=False)
+                      for k in range(a.baskets)] or [syms]
+            res = trade(groups)
+            curves = [c for _, c, _ in res]
+            print(f"Ein gemeinsames Konto ({f'Median aus {a.baskets} Zufallsgruppen zu {a.size}' if a.baskets else len(syms)} Coins), "
+                  f"{np.median([len(t) for t, _, _ in res]):.0f} Trades, bis zu {np.median([n for _, _, n in res]):.0f} Positionen")
+            print(account("diese Regeln", curves))
+            if name is None:  # die Vergleiche haengen nicht von den Regeln ab, einmal genuegt
+                trend, hold = zip(*pool.map(_compare, [(g, lo, tmp) for g in groups], chunksize=1))
+                print(account("Trendfolge", trend))
+                print(account("halb / halb", [half(x, y) for x, y in zip(curves, trend)]))
+                print(account("alle Coins halten", hold))
+                btc = data.binance_archive("BTCUSDT", a.timeframe, a.months)["close"]
+                print(account("nur BTC halten", [btc[(btc.index >= lo) & (btc.index < hi)].resample("1D").last()]))
             if a.perms:
                 real = evaluate(single, lo, hi)["portfolio_return_%"]
                 vals = np.array([evaluate(trade([[s] for s in prepare(k)]), lo, hi)["portfolio_return_%"]

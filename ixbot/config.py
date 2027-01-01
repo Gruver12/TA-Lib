@@ -68,3 +68,16 @@ class Config:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class TrendConfig:
+    """Trendfolge (ixbot/trend.py). Werte aus der Veroeffentlichung, bewusst nicht angepasst."""
+    windows: tuple = (5, 10, 20, 30, 60, 90, 150, 250, 360)  # Tage
+    vol_target_pct: float = 25.0    # angestrebte Jahresschwankung je Coin
+    vol_days: int = 90              # Schwankung aus so vielen Tagen schaetzen ...
+    vol_min_days: int = 60          # ... mindestens aus so vielen
+    max_size: float = 2.0           # Obergrenze fuer ruhige Coins
+    min_coins: int = 10             # bei weniger Coins bleibt Geld liegen statt zu klumpen
+    rebalance: float = 0.2          # erst ab 20 % Abweichung umschichten
+    cost_pct: float = 0.10          # Gebuehr und Slippage je Seite in %
