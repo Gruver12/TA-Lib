@@ -1,7 +1,9 @@
 __pycache__/
 .pytest_cache/
 data/
-paper_state.json
-paper_trades.csv
+paper_*state.json
+paper_*trades.csv
 *_equity.csv
 *.tmp
+.venv/
+.obsidian/

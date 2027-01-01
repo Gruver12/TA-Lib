@@ -46,9 +46,9 @@ def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "
         if r.status_code == 404:
             if frames:
                 break
-            if (now.year - y) * 12 + now.month - m > 3:
+            if (now.year - y) * 12 + now.month - m > max(3, months):
                 raise RuntimeError(f"Keine Archivdaten fuer {symbol} {timeframe}")
-            continue
+            continue  # Monat noch nicht veroeffentlicht oder Coin inzwischen ausgelistet
         r.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(r.content)) as z:
             raw = pd.read_csv(z.open(z.namelist()[0]), header=None)
@@ -66,7 +66,12 @@ def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "
 def make_exchange(name: str):
     import ccxt
 
-    return getattr(ccxt, name)({"enableRateLimit": True})
+    opts: dict = {"enableRateLimit": True}
+    if name == "binance":
+        # ccxt laedt sonst auch die Futures-Maerkte mit. Die sind in manchen Laendern gesperrt,
+        # und dann scheitert der ganze Abruf, obwohl der Bot nur Spot-Kurse braucht.
+        opts["options"] = {"fetchMarkets": {"types": ["spot"]}}
+    return getattr(ccxt, name)(opts)
 
 
 def fetch_ohlcv(ex, symbol: str, timeframe: str, bars: int) -> pd.DataFrame:

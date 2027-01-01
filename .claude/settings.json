@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'Notizpflicht: Enthaelt dieser Prompt etwas Relevantes zum Projekt (Wunsch, Vorgabe, Entscheidung, Ergebnis, Problem, Idee), dann noch in diesem Zug notizen/Trading-Bot.md aktualisieren: passenden Abschnitt aendern, eine kurze Zeile unter Verlauf, Datum im Kopf, danach committen und pushen. Bei belanglosen Prompts nichts eintragen. Oeffentliches Repo: keine persoenlichen Daten, keine Zugangsdaten, kein Kurstext im Wortlaut.'",
+            "command": "grep -q '<task-notification>' || echo 'Notizpflicht: Relevantes aus diesem Prompt noch in diesem Zug in notizen/Trading-Bot.md festhalten (Regeln in CLAUDE.md), committen und pushen. Nichts Relevantes: nichts eintragen.'",
             "timeout": 5
           }
         ]

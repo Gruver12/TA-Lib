@@ -57,6 +57,11 @@ def compute_features(df: pd.DataFrame, cfg: Config,
     return add_signals(f, cfg)
 
 
+def min_bars(cfg: Config) -> int:
+    """Vorlauf in Kerzen: Erst danach kann ueberhaupt ein Signal entstehen."""
+    return max(cfg.ema_major2, cfg.hull_len + 10, cfg.range_len // 4) + 2
+
+
 def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     n = len(f)
     c, atr_ = f["close"].to_numpy(), f["atr"].to_numpy()
@@ -74,7 +79,7 @@ def add_signals(f: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     kind = np.zeros(n, dtype=int)
     stop = np.full(n, np.nan)
 
-    warm = max(cfg.ema_major2, cfg.hull_len + 10, cfg.range_len // 4) + 2
+    warm = min_bars(cfg)
     side = 0                 # +1 ueber beiden Majors, -1 unter beiden
     first_long = first_short = False
     buf = cfg.stop_buffer_atr

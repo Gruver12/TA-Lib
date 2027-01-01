@@ -17,14 +17,16 @@ pip install -r requirements.txt
 ## Paper-Trading starten
 
 ```bash
-python -m ixbot.paper --exchange binance --symbols BTC/USDT ETH/USDT SOL/USDT --timeframe 1h
+python -m ixbot.paper --exchange binance --symbols BTC/USDT ETH/USDT SOL/USDT
 ```
 
-- `--exchange`: jeder ccxt-Name mit öffentlichen Kerzen (binance, bybit, kraken, okx …)
+- `--exchange`: jeder ccxt-Name, der genug öffentliche Kerzen liefert (binance, bybit, okx …)
 - `--equity 10000`: Startkapital (Spielgeld)
 - `--once`: nur ein Durchlauf (z. B. für cron)
-- Zustand liegt in `paper_state.json` und übersteht Neustarts, abgeschlossene Trades stehen
-  in `paper_trades.csv`.
+- Zustand liegt in `paper_4h_state.json` und übersteht Neustarts, abgeschlossene Trades stehen
+  in `paper_4h_trades.csv`. Jeder Zeitrahmen hat eigene Dateien und damit ein eigenes Konto.
+- Der Rechner darf zwischendurch aus sein: Beim nächsten Start holt der Bot die verpassten
+  Kerzen in der richtigen Reihenfolge nach, als wäre er durchgelaufen.
 
 Der Bot wertet nur **abgeschlossene** Kerzen aus (wie „Once Per Bar Close“ im Guidebook) und
 füllt ein Signal zum Eröffnungskurs der nächsten Kerze. Stops und Take-Profits werden
@@ -38,21 +40,24 @@ python -m ixbot.dashboard
 
 Unter Windows genügt ein Doppelklick auf `start.bat`, unter macOS/Linux `./start.sh`.
 
-Der Bot startet sofort mit 20 Coins auf 1h (Standardregeln) und öffnet
+Beim ersten Start richtet sich das Programm in einem eigenen Ordner (`.venv`) ein, das dauert
+etwas. Danach startet der Bot sofort mit 20 Coins auf 4h (Standardregeln) und öffnet
 `http://127.0.0.1:8765` im Browser. Die Seite zeigt Kontostand, Kontoverlauf und offene
-Positionen; einzustellen gibt es nichts. Sie ist nur vom eigenen Rechner aus erreichbar und
-nutzt dieselben Dateien wie `ixbot.paper` (`paper_state.json`, `paper_trades.csv`) – beide
-Programme also nicht gleichzeitig laufen lassen. Der Bot läuft nur, solange dieses Programm
-läuft; das Browserfenster darf geschlossen werden. Ist die Börse nicht erreichbar, versucht er
-es von selbst erneut.
+Positionen; einzustellen gibt es nichts. Einstiege sind selten: Auf 20 Coins lagen zuletzt
+meist einige Tage dazwischen, im längsten Fall gut vier Monate.
+
+Die Seite ist nur vom eigenen Rechner aus erreichbar und nutzt dieselben Dateien wie
+`ixbot.paper` – beide Programme also nicht gleichzeitig laufen lassen. Der Bot läuft nur,
+solange dieses Programm läuft; das Browserfenster darf geschlossen werden. Ist die Börse nicht
+erreichbar, versucht er es nach einer Minute erneut.
 
 Die Kurve zeigt den Kontostand inklusive offener Positionen und wird bei jeder Prüfung (einmal
-pro Kerze) fortgeschrieben; der Verlauf liegt in `paper_state_equity.csv`.
+pro Kerze) fortgeschrieben; der Verlauf liegt in `paper_4h_state_equity.csv`.
 
 ## Backtest
 
 ```bash
-python -m ixbot.backtest --symbol ETHUSDT --timeframe 1h --months 18
+python -m ixbot.backtest --symbol ETHUSDT --months 48
 python -m ixbot.backtest --csv meine_daten.csv --out trades.csv
 ```
 
@@ -70,76 +75,91 @@ Ohne `--csv` werden die Kerzen aus dem öffentlichen Binance-Archiv geladen.
 | Kein Hinterherlaufen | Schluss max. 2 ATR über SuperTrend, Range ≤ 85 % | Kap. 8/12 |
 | MoneyFlow | offener Ersatz für IXCipher: > 0 oder steigend | Kap. 12 |
 | Stop | hinter SuperTrend (Full/Swing: hinter SuperTrend und EMA800/1600), mind. 1 ATR | Kap. 12 |
-| Größe | 1 % Kontorisiko pro Trade, Late-Entries halbe Größe, max. 5x Hebel | Kap. 4 |
+| Größe | 1 % Kontorisiko pro Trade, Late-Entries halbe Größe | Kap. 4 |
+| Kontogrenze | alle Coins zusammen höchstens 5 % Risiko und 3x Hebel, sonst fällt der Trade aus | eigene Ergänzung |
 | Take-Profit | Late 2R, Swing 4R, Full-Swing läuft per Trailing | Kap. 4/12 |
 | Absichern | ab +1,5R Stop auf Einstieg +0,25R („+30 %-Regel“) | Kap. 4 |
 | Ausstieg | Late: SuperTrend-Flip. Full/Swing: Schluss unter EMA800/1600 | Kap. 12 |
 
 Einstiegsarten: **full** = erster Retrace nach Kreuzen von EMA800 und EMA1600,
 **swing** = Retrace nahe der EMA800–1600-Zone, **late** = alles weiter weg.
+**Der Standard handelt nur „full“ auf 4h-Kerzen**, Long und Short. Die beiden anderen Arten
+lassen sich mit `trade_swing` und `trade_late` zuschalten.
 
 Alle Werte stehen in `ixbot/config.py` und lassen sich per JSON überschreiben
-(`--config meine.json`, z. B. `{"trade_late": false, "risk_pct": 0.5}`).
+(`--config meine.json`, z. B. `{"trade_swing": true, "risk_pct": 0.5}`).
 
-Zusätzliche Trend-Zeitrahmen (Multi-Timeframe) lassen sich mit `"mtf": "4h"` oder
-`"mtf": "2h,4h"` zuschalten: Dann wird nur gehandelt, wenn der SuperTrend auf allen genannten
-Zeitrahmen in Handelsrichtung zeigt. Standard ist aus – im Test (20 Coins, 24 Monate Training)
-fielen dadurch rund 30 % der Trades weg, das Ergebnis je Trade blieb aber gleich (−0,06 R
-statt −0,07 R). Der Tagesfilter ist unabhängig davon immer aktiv.
+Zusätzliche Trend-Zeitrahmen (Multi-Timeframe) lassen sich mit `"mtf": "12h"` oder
+`"mtf": "8h,12h"` zuschalten: Dann wird nur gehandelt, wenn der SuperTrend auf allen genannten
+Zeitrahmen in Handelsrichtung zeigt. Standard ist aus – im Test (v1 auf 1h, Filter 4h) fielen
+rund 30 % der Trades weg, das Ergebnis je Trade blieb aber gleich. Der Tagesfilter ist
+unabhängig davon immer aktiv.
 
 Nicht umgesetzt, weil das Guidebook dafür keine eindeutigen Regeln nennt: Order Blocks, FVGs,
 Vector Candles, Divergenzen, Screener/Terminal, Gegen-Trend-Signale (White/Gray), Nachkaufen.
 
 ## Was die Daten zeigen
 
-Grundlage: 20 Coins (BTC, ETH, SOL, BNB, XRP, DOGE, AVAX, LINK, ADA, DOT, LTC, ATOM, NEAR,
-UNI, AAVE, TRX, BCH, ETC, FIL, INJ), 36 Monate Binance-Stundenkerzen (Dez 2023 – Nov 2026),
-0,05 % Gebühr + 0,02 % Slippage pro Seite. Die ersten 24 Monate sind Training (dort wurden
-rund 60 Regelvarianten verglichen), die letzten 12 Monate sind der Blindtest.
+Alles nach Kosten (0,05 % Gebühr + 0,02 % Slippage pro Seite). R = der beim Trade riskierte
+Betrag. Verglichen werden drei Versionen:
 
-Zwei Regelversionen:
+- **Standard:** nur „full“, Long und Short, 4h.
+- **v1** (`configs/v1_alle_einstiege.json`): alle drei Einstiegsarten, 1h. Bisheriger Standard.
+- **v2** (`configs/v2_trend_long.json`): nur Long, ohne Late, ohne Take-Profit und Absichern, 1h.
 
-- **Standard (v1):** Long und Short, alle drei Einstiegsarten, Take-Profit und Absichern.
-- **Trend-Long (v2, `configs/v2_trend_long.json`):** nur Long, keine Late-Entries, kein
-  Take-Profit, kein Absichern – Ausstieg nur per Stop oder Bruch der EMA800/1600.
+**Breiter Test:** 159 Coins, die bei der Entwicklung nie benutzt wurden, auch inzwischen
+ausgelistete (`configs/coins_breit.txt`), Januar 2021 – November 2026. „Konto“ steht für 60
+Zufallsgruppen aus je 20 Coins, jede auf einem gemeinsamen Konto wie beim Bot.
 
-| Version | Zeitraum | Trades | Treffer | Ø je Trade | Ø ohne die 2 besten Trades | Coins im Plus | Sharpe |
-|---|---|---|---|---|---|---|---|
-| v1 | Training | 1097 | 33 % | −0,07 R | −0,11 R | 6/20 | −0,42 |
-| v1 | Blindtest | 535 | 37 % | +0,12 R | +0,07 R | 16/20 | +1,22 |
-| v2 | Training | 159 | 18 % | +1,05 R | −0,08 R | 6/20 | +0,81 |
-| v2 | Blindtest | 63 | 18 % | +0,22 R | −0,35 R | 8/20 | +0,31 |
+| | Standard | v1 | v2 |
+|---|---|---|---|
+| Trades | 1587 | 20019 | 3813 |
+| Treffer | 41 % | 34 % | 21 % |
+| Ø je Trade | +0,80 R | −0,03 R | +1,19 R |
+| Ø ohne die besten 1 % | +0,03 R | −0,10 R | +0,11 R |
+| t-Wert (ab etwa 2 belastbar) | 1,5 | −0,8 | 1,2 |
+| Konto im Median | +35 % | −44 % | +82 % |
+| Größter Rückgang im Median | −29 % | −73 % | −59 % |
+| Gruppen im Plus | 55/60 | 5/60 | 50/60 |
 
-Sharpe = Kennzahl des gleichgewichteten Portfolios aus allen 20 Coins.
+**Die 20 Coins des Bots** auf einem Konto, Dezember 2023 – November 2026:
 
-**Permutationstest** (150 Durchläufe, alle 36 Monate): Auf gemischten Kursen mit gleicher
-Drift und Schwankung verlieren beide Versionen (Median v1 −3,0 %, v2 −0,6 % je Coin). Auf den
-echten Kursen liegen sie darüber (v1 +0,7 %, p = 0,046; v2 +8,3 %, p = 0,033).
+| | Standard | v1 | v2 |
+|---|---|---|---|
+| Ergebnis | +73,8 % | −48,7 % | +29,4 % |
+| Größter Rückgang | −18,9 % | −72,0 % | −48,4 % |
+| Trades | 106 | 1550 | 175 |
 
 Was daraus folgt:
 
-- **Die Regeln fangen echte Trendstruktur ein**, aber der Vorteil ist klein. v1 landet über
-  drei Jahre nach Kosten ungefähr bei null.
-- **Das Ergebnis hängt stark von der Marktphase ab.** Im Bullenmarkt (Training) verloren die
-  Shorts, im schwachen Blindtest-Jahr (Buy & Hold dort klar negativ) verdienten sie. Deshalb
-  schnitt v1 im Blindtest besser ab als v2 – umgekehrt wie im Training.
-- **v2 lebt von wenigen Ausnahme-Trades.** Zwei Trades (XRP, DOGE) liefern mehr als den
-  gesamten Gewinn; ohne sie ist der Schnitt negativ. Das ist typisch für Trendfolge, aber
-  nichts, worauf man sich in einem einzelnen Jahr verlassen kann.
-- **Einstiegs-Feintuning bringt nichts Messbares.** Trigger, Abstände, SuperTrend-Parameter
-  und Filter verschieben das Ergebnis nur im Rauschen. 15-Minuten-Kerzen sind nach Kosten
-  negativ.
-- Die p-Werte sind nicht für die vielen verglichenen Varianten korrigiert, und v2 wurde auf
-  zwei Dritteln desselben Zeitraums ausgewählt – sie sind also eher zu optimistisch.
+- **v1 hat keinen Vorteil.** Gut 20.000 Trades auf fremden Coins enden nach Kosten im Minus.
+  Die früher hier genannten guten Werte kamen von 20 Coins und einem günstigen Jahr.
+- **Der Standard schwankt am wenigsten, ist aber nicht bewiesen.** Vorab festgelegt war ein
+  t-Wert von mindestens 2, damit „nur full“ als bestätigt gilt. Erreicht wurden 1,6 (alle
+  Daten ab 2019) und 1,5 (ab 2021). Er ist trotzdem Standard, weil v1 im breiten Test nichts
+  brachte und es hier nur um Spielgeld geht.
+- **Der Gewinn hängt an wenigen Ausreißern.** Ohne die besten 1 % der Trades bleibt fast nichts
+  übrig. Lange Durststrecken sind normal, und ein einzelnes Jahr sagt wenig aus.
+- **v2 ist eine Wette auf steigende Kurse.** Sie brachte im Median mehr als der Standard, aber
+  mit doppelt so großem Rückgang und fast nur bis Ende 2024. Seitdem liegt sie im breiten Test
+  im Minus (−0,2 R je Trade, nur 10 von 111 Coins im Plus). Der Standard blieb dort im Plus,
+  allerdings auch nur dank weniger großer Treffer.
+- **Die Kontogrenze ist eine Sicherung, kein Gewinnbringer.** Im breiten Test verkleinerte sie
+  den größten Rückgang im Median von −32 % auf −29 % und kostete etwa 5 Punkte Ertrag.
+- **Echte Ausführung wäre schlechter.** Die größten Gewinner sind kleine Coins mit Sprüngen von
+  50 % und mehr in einer Stunde; dort bekommt man die berechneten Kurse oft nicht.
 
-Fazit: Keine der beiden Versionen hat einen Vorteil, der echtes Geld rechtfertigt. Zum
-Beobachten im Paper-Trading taugen beide; Standard bleibt v1 auf 1h.
+Fazit: Kein Vorteil, der echtes Geld rechtfertigt. Zum Beobachten im Paper-Trading gut genug.
 
-Nachrechnen:
+Nachrechnen (lädt beim ersten Mal viele Archivdateien, das dauert einige Minuten):
 
 ```bash
-python -m ixbot.research --months 36 --configs configs/v2_trend_long.json --perms 150
+python -m ixbot.research --months 107 --start 2023-12-01
+python -m ixbot.research --months 95 --start 2021-01-01 --symbols @configs/coins_breit.txt --baskets 60
 ```
+
+Für v1 und v2 jeweils `--timeframe 1h --configs configs/v1_alle_einstiege.json
+configs/v2_trend_long.json` anhängen.
 
 ## Tests
 
@@ -147,5 +167,5 @@ python -m ixbot.research --months 36 --configs configs/v2_trend_long.json --perm
 python -m pytest tests -q
 ```
 
-Geprüft werden u. a.: kein Blick in die Zukunft, korrekte Kontoführung, Stop/TP-Logik und
-dass der Paper-Loop nach einem Neustart dasselbe Ergebnis liefert.
+Geprüft werden u. a.: kein Blick in die Zukunft, korrekte Kontoführung, Stop/TP-Logik,
+Kontogrenze und dass Backtest, Dauerlauf und Betrieb mit Pausen dieselben Trades liefern.

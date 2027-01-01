@@ -14,10 +14,10 @@ aktualisiert: 2027-01-01
 # Trading-Bot (ixbot)
 
 > [!abstract] Stand in Kürze
-> - Python-Bot für 20 Krypto-Coins auf 1h-Kerzen, handelt nur mit Spielgeld (Start 10.000).
-> - Regeln sind ein eigener Nachbau der „IXStrategy“ aus dem Guidebook.
+> - Python-Bot für 20 Krypto-Coins auf 4h-Kerzen, handelt nur mit Spielgeld (Start 10.000).
+> - Regeln sind ein eigener Nachbau der „IXStrategy“ aus dem Guidebook. Standard ist „nur Full“: nur der erste Rücksetzer nach einem Trendwechsel, Long und Short.
 > - Oberfläche im Browser zeigt Kontostand, Chart und offene Positionen.
-> - **Noch kein Vorteil nachgewiesen, der echtes Geld rechtfertigt.**
+> - **Noch kein Vorteil nachgewiesen, der echtes Geld rechtfertigt.** Der Gewinn hängt an wenigen Ausreißern.
 
 ## Vorgaben
 
@@ -34,8 +34,10 @@ aktualisiert: 2027-01-01
 | Thema | Entscheidung | Grund |
 |---|---|---|
 | Geld | nur Spielgeld, kein API-Key | kein nachgewiesener Vorteil |
-| Zeitrahmen | 1h | 15m ist nach Kosten negativ |
-| Regeln | v1 (Long und Short) ist Standard, v2 (nur Long) als Voreinstellung | v2 lebt von wenigen Ausnahme-Trades |
+| Regeln | „nur Full“ auf 4h ist Standard (bis 2027-01-01: v1 auf 1h) | v1 verliert auf fremden Coins, siehe unten |
+| Ausnahme von der eigenen Hürde | „nur Full“ sollte erst ab t-Wert 2 Standard werden, erreicht sind 1,6 | es ist Spielgeld, und v1 zu behalten wäre schlechter; **gilt nicht als bewiesen** |
+| Kontogrenze | alle Coins zusammen höchstens 5 % Risiko und 3x Hebel, sonst fällt der Trade aus | Sicherung, falls alle Coins gleichzeitig kippen |
+| Rechner aus | verpasste Kerzen werden zeitlich geordnet nachgeholt | Ergebnis ist dasselbe wie im Dauerlauf |
 | Coins | feste Liste aus 20 statt Screener | einfacher, gut prüfbar |
 | Multi-Timeframe | eingebaut (`mtf`), aber aus | brachte im Test nichts |
 | Original-Indikatoren | nicht verfügbar, eigener Nachbau | geschlossene TradingView-Skripte |
@@ -43,45 +45,51 @@ aktualisiert: 2027-01-01
 
 ## Ergebnisse
 
-20 Coins, 36 Monate (Dez 2023 – Nov 2026), 0,05 % Gebühr + 0,02 % Slippage je Seite. R = riskierter Betrag je Trade.
+Nach Kosten (0,05 % Gebühr + 0,02 % Slippage je Seite). R = riskierter Betrag je Trade. v1 = alle Einstiege, 1h. v2 = nur Long, 1h.
 
-| Version | Zeitraum | Trades | Ø je Trade | Ø ohne die 2 besten | Coins im Plus | Sharpe |
-|---|---|---|---|---|---|---|
-| v1 | erste 24 Monate | 1097 | −0,07 R | −0,11 R | 6/20 | −0,42 |
-| v1 | letzte 12 Monate | 535 | +0,12 R | +0,07 R | 16/20 | +1,22 |
-| v2 | erste 24 Monate | 159 | +1,05 R | −0,08 R | 6/20 | +0,81 |
-| v2 | letzte 12 Monate | 63 | +0,22 R | −0,35 R | 8/20 | +0,31 |
+**Breiter Test:** 159 Coins, die bei der Entwicklung nie benutzt wurden, auch ausgelistete, Jan 2021 – Nov 2026. „Konto“ = 60 Zufallsgruppen zu 20 Coins auf je einem gemeinsamen Konto.
 
-- Permutationstest (150 Läufe): v1 p = 0,046, v2 p = 0,033. Nicht korrigiert für rund 70 verglichene Varianten, also eher zu optimistisch.
-- Alle 20 Coins auf **einem** Konto mit 1 % Risiko je Trade (v1, 36 Monate): −8,4 %, größter Rückgang −60,7 %, bis zu 16 Positionen gleichzeitig.
+| | Standard | v1 | v2 |
+|---|---|---|---|
+| Trades | 1587 | 20019 | 3813 |
+| Ø je Trade | +0,80 R | −0,03 R | +1,19 R |
+| Ø ohne die besten 1 % | +0,03 R | −0,10 R | +0,11 R |
+| t-Wert (ab etwa 2 belastbar) | 1,5 | −0,8 | 1,2 |
+| Konto im Median | +35 % | −44 % | +82 % |
+| Größter Rückgang im Median | −29 % | −73 % | −59 % |
+| Gruppen im Plus | 55/60 | 5/60 | 50/60 |
+
+**Die 20 Coins des Bots**, ein Konto, Dez 2023 – Nov 2026: Standard +73,8 % (Rückgang −18,9 %, 106 Trades), v1 −48,7 % (−72,0 %), v2 +29,4 % (−48,4 %).
+
+- Die Ausreißer sind echte Kursbewegungen, keine Datenfehler, aber oft kleine Coins mit Sprüngen von 50 % und mehr in einer Stunde. Echte Ausführung wäre dort schlechter.
+- Einstiege sind selten: bei 20 Coins im Mittel alle 4 Tage, längste Pause 132 Tage.
+- v2 lebt von steigenden Kursen und liegt seit Dez 2024 im Minus (−0,2 R je Trade).
+- Die Kontogrenze drückt den Rückgang im Median von −32 % auf −29 % und kostet etwa 5 Punkte Ertrag.
+- Frühere Erfolgsmeldungen zu v1 (+0,12 R im „Blindtest“, p = 0,046) waren zu optimistisch: nur 20 Coins, ein günstiges Jahr, teils schon vorher angesehene Daten.
 
 ## Schon getestet, ohne Nutzen
 
-Auf 1h in den ersten 24 Monaten, Vergleichswert v1 = −0,067 R je Trade:
-
-- Filter weglassen: ohne Tagesfilter −0,038 (aber tiefere Rückgänge), ohne MoneyFlow −0,063, ohne Range-Filter −0,127
-- Einstieg: ohne Late-Entries +0,001, Abstand 1,5 ATR −0,121, 3 ATR −0,061
-- SuperTrend: Faktor 2 −0,008, Faktor 4 −0,065, Periode 20 −0,096
-- Nur Long +0,013, nur Short −0,139, ohne Absichern +0,046
-- Multi-Timeframe: 4h −0,055, 2h+4h −0,067, 12h −0,059
+- v1 auf 1h (Vergleichswert −0,067 R): ohne Tagesfilter −0,038, ohne MoneyFlow −0,063, ohne Range-Filter −0,127, ohne Late-Entries +0,001, SuperTrend-Faktor 2 −0,008 / 4 −0,065, nur Long +0,013, nur Short −0,139, Multi-Timeframe −0,055 bis −0,067. 15-Minuten-Kerzen sind nach Kosten negativ.
+- „Nur Full“ auf 4h (Vergleichswert +0,59 R, 20 Coins seit 2018): andere EMA-Längen, SuperTrend-Werte, Abstände oder Filter liegen alle zwischen +0,44 und +0,65 R, 1h / 2h / 6h bei +0,29 bis +0,32 R. Nicht empfindlich, aber durch Feintuning ist auch nichts zu holen.
+- Einfacher Trendfilter (Kurs über EMA1600 und Tages-SuperTrend bullisch, nur Long): besser als Kaufen und Halten, verlor aber 2018, 2022 und 2025.
 
 ## Nächste Schritte
 
-- [ ] Risikogrenze fürs ganze Konto (viele Coins gleichzeitig offen)
-- [ ] Echter Blindtest auf Kursen vor Dez 2023, die noch niemand angesehen hat
-- [ ] 4h-Kerzen und einfacher Trendfilter (Kurs über EMA1600 und Tages-SuperTrend bullisch) als Alternative prüfen
-- [ ] Bot auf dem eigenen Rechner laufen lassen; aus der Cloud sperrt Binance die Live-Kurse (Fehler 451)
+- [ ] Pull Request mit dem Stand dieser Sitzung (enthält auch die Oberfläche): wartet auf Freigabe
+- [ ] Bot ohne eigenen Rechner laufen lassen: täglich über GitHub mit den Archivkursen
+- [ ] Neue Regelideen immer zuerst auf der breiten Coin-Liste prüfen, Hürde vorher festlegen
 
 ## Technik
 
-- Code in `ixbot/`, alle Stellschrauben in `ixbot/config.py`, Regeln im `README.md`.
+- Code in `ixbot/`, alle Stellschrauben in `ixbot/config.py`, Regeln und Ergebnisse im `README.md`.
 - Start: `start.bat` (Windows) oder `./start.sh`, dann `http://127.0.0.1:8765`.
-- Regeln vergleichen: `python -m ixbot.research`, Tests: `python -m pytest tests -q`.
-- Historische Kurse: Archiv `data.binance.vision`, aus der Cloud erreichbar.
+- Regeln vergleichen: `python -m ixbot.research --months 107 --start 2023-12-01`; breiter Test mit `--months 95 --start 2021-01-01 --symbols @configs/coins_breit.txt --baskets 60` (erster Lauf lädt rund 8 Minuten).
+- Tests: `python -m pytest tests -q` (rund 70 s; schneller getrennt mit `-k replay` und `-k "not replay"`).
+- Kurse aus der Cloud: `api.binance.com` ist gesperrt (Fehler 451), das Archiv `data.binance.vision` geht, Tagesdateien bis gestern.
 - Das Repo ist öffentlich: hier keine persönlichen Daten und keinen Kurstext im Wortlaut eintragen.
 
 ## Verlauf
 
 - **2026-12-31** Bot nach dem Guidebook gebaut (PR 1). TradingView verworfen. Regeln auf 20 Coins geprüft, v2 und Permutationstest ergänzt (PR 2). Oberfläche gebaut und auf Positionen und Chart reduziert. Multi-Timeframe ergänzt.
-- **2027-01-01** Auftrag in der alten Sitzung: Oberfläche per Pull Request mergen.
-- **2027-01-01** Neue Sitzung: hier weitermachen und ab jetzt jeden relevanten Prompt in dieser Notiz festhalten.
+- **2027-01-01** Auftrag in der alten Sitzung: Oberfläche per Pull Request mergen. Der Lauf wurde dort abgebrochen; die ungesicherten Korrekturen (Binance nur Spot, Fehler je Coin, kein Doppelstart, eigene Python-Umgebung) sind hier übernommen und getestet.
+- **2027-01-01** Neue Sitzung, Auftrag: hier weitermachen und jeden relevanten Prompt in dieser Notiz festhalten. Breiter Test gebaut, Standard auf „nur Full“ 4h umgestellt, Kontogrenze ergänzt, Bot und Backtest laufen jetzt in derselben Reihenfolge.

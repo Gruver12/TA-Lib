@@ -96,13 +96,13 @@ pre { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 ui-monospace,
   <div class="card">
     <h2>Kontostand im Verlauf (inkl. offener Positionen)</h2>
     <div id="chartwrap"><svg id="chart" role="img" aria-label="Verlauf des Kontostands"></svg><div id="tip"></div></div>
-    <div id="chartempty" class="empty" hidden>Die Kurve erscheint nach der zweiten Prüfung (nach etwa einer Stunde).</div>
+    <div id="chartempty" class="empty" hidden>Die Kurve erscheint nach der ersten Prüfung.</div>
   </div>
 
   <div class="card">
     <h2>Offene Positionen</h2>
     <div class="scroll"><table id="pos"></table></div>
-    <div id="posempty" class="empty" hidden>Keine offene Position.</div>
+    <div id="posempty" class="empty" hidden>Keine offene Position. Einstiege sind selten, oft vergehen Tage bis Wochen.</div>
   </div>
 
 </main>
@@ -170,13 +170,15 @@ function svg(tag, attrs) {
   return e;
 }
 function drawChart(s) {
-  const el = $("chart"), has = s.curve.length > 1;
+  // Der letzte Punkt ist immer der aktuelle Stand, sonst stuende die Kurve bis zur naechsten Kerze still
+  const curve = s.running && s.curve.length ? [...s.curve, [Date.now(), s.equity + s.open_pnl]] : s.curve;
+  const el = $("chart"), has = curve.length > 1;
   $("chartwrap").hidden = !has; $("chartempty").hidden = has;
   el.replaceChildren(); chartPts = [];
   if (!has) return;
   const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
   const W = el.clientWidth, H = el.clientHeight, m = { l: 64, r: 16, t: 10, b: 24 };
-  const pts = s.curve.map(c => ({ x: new Date(c[0]).getTime(), y: c[1] }));
+  const pts = curve.map(c => ({ x: new Date(c[0]).getTime(), y: c[1] }));
   const x0 = pts[0].x, x1 = Math.max(pts[pts.length - 1].x, x0 + 3600e3);
   let y0 = Math.min(s.start_equity, ...pts.map(p => p.y)), y1 = Math.max(s.start_equity, ...pts.map(p => p.y));
   const pad = Math.max((y1 - y0) * 0.12, s.start_equity * 0.002); y0 -= pad; y1 += pad;
