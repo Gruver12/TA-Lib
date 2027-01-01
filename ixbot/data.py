@@ -6,7 +6,7 @@ import io
 import os
 import time
 import zipfile
-from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from itertools import takewhile
 from multiprocessing.pool import ThreadPool
@@ -42,11 +42,16 @@ def _session():
     return s
 
 
-def _archive_file(symbol: str, timeframe: str, stamp: str) -> pd.DataFrame | None:
-    """Eine Datei aus dem Binance-Archiv (Spot). stamp: Monat "2026-11" oder Tag "2026-12-31"."""
+def _archive_url(symbol: str, timeframe: str, stamp: str) -> str:
+    """stamp: Monat "2026-11" oder Tag "2026-12-31"."""
     kind = "monthly" if len(stamp) == 7 else "daily"
-    r = _session().get(f"https://data.binance.vision/data/spot/{kind}/klines/{symbol}/{timeframe}/"
-                       f"{symbol}-{timeframe}-{stamp}.zip", timeout=60)
+    return (f"https://data.binance.vision/data/spot/{kind}/klines/{symbol}/{timeframe}/"
+            f"{symbol}-{timeframe}-{stamp}.zip")
+
+
+def _archive_file(symbol: str, timeframe: str, stamp: str) -> pd.DataFrame | None:
+    """Eine Datei aus dem Binance-Archiv (Spot), None wenn es sie nicht gibt."""
+    r = _session().get(_archive_url(symbol, timeframe, stamp), timeout=60)
     if r.status_code == 404:
         return None
     r.raise_for_status()
@@ -61,10 +66,17 @@ def _archive_file(symbol: str, timeframe: str, stamp: str) -> pd.DataFrame | Non
 
 
 @lru_cache
-def _newest_month(timeframe: str) -> str:
-    """Juengster veroeffentlichter Monat; die Dateien erscheinen erst um den 8. des Folgemonats."""
-    last = pd.Timestamp.now(tz="UTC").tz_localize(None).to_period("M") - 1
-    return str(last if _archive_file("BTCUSDT", timeframe, str(last)) is not None else last - 1)
+def _newest_month(timeframe: str) -> pd.Period:
+    """Juengster Monat, den es fuer alle Coins gibt. Die Dateien erscheinen um den 8. des Folgemonats,
+    manche eine Stunde nach der von Bitcoin; deshalb zaehlt ein Monat erst einen Tag danach."""
+    now = pd.Timestamp.now(tz="UTC")
+    last = now.tz_localize(None).to_period("M") - 1
+    r = _session().head(_archive_url("BTCUSDT", timeframe, str(last)), timeout=60)
+    if r.status_code != 404:
+        r.raise_for_status()
+        if now - parsedate_to_datetime(r.headers["Last-Modified"]) > pd.Timedelta("1D"):
+            return last
+    return last - 1
 
 
 def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "data") -> pd.DataFrame:
@@ -73,38 +85,36 @@ def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "
     Der Zwischenspeicher gilt, bis das Archiv einen neuen Monat hat.
     """
     os.makedirs(cache_dir, exist_ok=True)
+    newest = _newest_month(timeframe)
     name = os.path.join(cache_dir, f"{symbol}_{timeframe}_{months}m")
-    cache = f"{name}_{_newest_month(timeframe)}.csv"
+    cache = f"{name}_{newest}.csv"
     if os.path.exists(cache):
         return load_csv(cache)
-    now = datetime.now(timezone.utc)
-    y, m = now.year, now.month
-    frames = []
+    frames, month = [], newest
     while len(frames) < months:
-        m -= 1
-        if m == 0:
-            y, m = y - 1, 12
-        raw = _archive_file(symbol, timeframe, f"{y}-{m:02d}")
-        if raw is None:
-            if frames:
-                break
-            if (now.year - y) * 12 + now.month - m > max(3, months):
-                raise RuntimeError(f"Keine Archivdaten fuer {symbol} {timeframe}")
-            continue  # Monat noch nicht veroeffentlicht oder Coin inzwischen ausgelistet
-        frames.append(raw)
+        raw = _archive_file(symbol, timeframe, str(month))
+        if raw is not None:
+            frames.append(raw)
+        elif frames:  # davor gab es den Coin noch nicht
+            break
+        elif (newest - month).n >= max(3, months):
+            raise RuntimeError(f"Keine Archivdaten fuer {symbol} {timeframe}")
+        month -= 1  # auch ohne Datei weiter zurueck: Der Coin kann inzwischen ausgelistet sein
     df = pd.concat(frames).drop_duplicates("timestamp").sort_values("timestamp")
     for old in glob.glob(glob.escape(name) + "[_.]*csv"):
         os.remove(old)
-    df.to_csv(cache, index=False)
+    df.to_csv(cache + ".tmp", index=False)
+    os.replace(cache + ".tmp", cache)  # ein Abbruch hinterlaesst so nie eine halbe Datei
     return load_csv(cache)
 
 
-def segments(df: pd.DataFrame, min_len: int = 1) -> list[pd.DataFrame]:
+def segments(df: pd.DataFrame, min_len: int = 1, max_gap: str = "3D") -> list[pd.DataFrame]:
     """Kursreihe an Bruechen trennen: Wurde ein Coin umgestellt oder neu ausgegeben (LUNA 2022),
     laeuft das Kuerzel mit einem ganz anderen Kurs weiter. Das ist kein Gewinn, sondern ein neuer Coin.
+    Eine Pause von mehr als max_gap trennt auch ohne Kurssprung.
     """
     jump = df["open"] / df["close"].shift()
-    gap = df.index.to_series().diff() > pd.Timedelta("3D")
+    gap = df.index.to_series().diff() > pd.Timedelta(max_gap)
     part = ((jump > 2) | (jump < 0.5) | gap).cumsum()
     return [g for _, g in df.groupby(part) if len(g) >= min_len]
 
@@ -125,18 +135,23 @@ class Archive:
 
     def candles(self, symbol: str, timeframe: str, bars: int) -> pd.DataFrame:
         today = pd.Timestamp(self.milliseconds(), unit="ms").normalize()
-        months = pd.period_range(today - bars * pd.Timedelta(self.parse_timeframe(timeframe), "s"), today,
-                                 freq="M")[:-1]
+        # Mindestens 70 Tage zurueck, denn der letzte Monat erscheint erst um den 8.
+        back = max(bars * pd.Timedelta(self.parse_timeframe(timeframe), "s"), pd.Timedelta("70D"))
+        months = pd.period_range(today - back, today, freq="M")[:-1]
         load = lambda stamp: _archive_file(symbol.replace("/", ""), timeframe, str(stamp))
         with ThreadPool(8) as pool:
             files = {m: f for m, f in zip(months, pool.map(load, months)) if f is not None}
             if not files:
                 raise ValueError(f"Keine Archivdaten fuer {symbol} {timeframe}")
-            # Was noch nicht als Monat vorliegt, gibt es tageweise; bei einer Luecke aufhoeren.
-            # Mehr als zwei Monate fehlen nur bei ausgelisteten Coins, da kommt nichts mehr.
+            # Was noch nicht als Monat vorliegt, gibt es tageweise. Mehr als zwei Monate fehlen nur
+            # bei ausgelisteten Coins, da kommt nichts mehr.
             days = pd.period_range((max(files) + 1).start_time, today - pd.Timedelta("1D"), freq="D")[:62]
-            daily = list(takewhile(lambda f: f is not None, pool.map(load, days)))
-        df = pd.concat([*files.values(), *daily]).drop_duplicates("timestamp").sort_values("timestamp")
+            daily = dict(zip(days, pool.map(load, days)))
+        # Fehlt ein Tag, zwei Tage auf ihn warten und dann ohne ihn weitermachen: Manche Dateien
+        # kamen erst nach Monaten, und so lange darf ein Coin nicht als ausgelistet gelten.
+        known = takewhile(lambda d: daily[d] is not None or today - d.start_time > pd.Timedelta("2D"), days)
+        df = pd.concat([*files.values(), *(daily[d] for d in known if daily[d] is not None)])
+        df = df.drop_duplicates("timestamp").sort_values("timestamp")
         df.index = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
         return df[COLS].iloc[-bars:]
 

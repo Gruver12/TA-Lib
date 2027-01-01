@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import data
 from .config import Config
-from .paper import LOG_LINES, RETRY_S, PaperBot, default_files, describe_failures, hold_btc, log
+from .paper import LOG_LINES, RETRY_S, PaperBot, account_files, describe_failures, hold_btc, log
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRESETS = {"standard": None,  # nur "full"-Einstiege, fuer 4h gedacht; die anderen beiden fuer 1h
@@ -138,7 +138,9 @@ class Controller:
         for sym, eng in self.bot.engines.items():
             if eng.pos:
                 try:
-                    self.bot.last_price[sym] = float(ex.fetch_ticker(sym)["last"])
+                    price = float(ex.fetch_ticker(sym)["last"])
+                    if 0.5 < price / self.bot.last_price[sym] < 2:  # sonst wurde der Coin umgestellt
+                        self.bot.last_price[sym] = price
                 except Exception:
                     pass
 
@@ -279,8 +281,8 @@ def main() -> None:
     ap.add_argument("--timeframe", default="4h", choices=TIMEFRAMES)
     ap.add_argument("--preset", default="standard", choices=list(PRESETS))
     ap.add_argument("--equity", type=float, default=10_000.0)
-    ap.add_argument("--state", help="Standard: paper_<Zeitrahmen>_state.json")
-    ap.add_argument("--trades", help="Standard: paper_<Zeitrahmen>_trades.csv")
+    ap.add_argument("--state", help="Datei des Kontos, Standard: paper_<Zeitrahmen>_state.json")
+    ap.add_argument("--trades", help="Standard: neben der Datei des Kontos, mit der Endung _trades.csv")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-autostart", action="store_true", help="Bot nicht sofort starten")
     ap.add_argument("--no-browser", action="store_true")
@@ -293,9 +295,8 @@ def main() -> None:
         if not a.no_browser:
             webbrowser.open(url)
         return
-    state, trades = default_files(a.timeframe)
     ctl = Controller(a.exchange, a.symbols, a.timeframe, a.preset, a.equity,
-                     a.state or state, a.trades or trades)
+                     *account_files(a.timeframe, a.state, a.trades))
     try:
         srv = serve(ctl, a.port)
     except OSError as exc:

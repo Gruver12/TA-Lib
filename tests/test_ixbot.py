@@ -2,6 +2,7 @@ from multiprocessing import Pool
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from ixbot.backtest import run_backtest, run_portfolio
 from ixbot.config import Config
@@ -9,6 +10,12 @@ from ixbot.engine import Account, Engine
 from ixbot.strategy import compute_features
 
 ALL_KINDS = dict(trade_swing=True, trade_late=True)  # mehr Signale als mit den Standardregeln
+
+
+@pytest.fixture(autouse=True)
+def _fast_disk(monkeypatch):
+    """Tausende Schritte hintereinander: nicht jedes Mal auf die Platte warten."""
+    monkeypatch.setattr("os.fsync", lambda fd: None)
 
 
 def synth(n=12000, seed=1):
@@ -382,14 +389,17 @@ def test_archive_joins_months_and_days(monkeypatch):
 
     df = _four_hours(2000, seed=1)
     _fake_archive(monkeypatch, {"XUSDT": df})
-    got = data.fetch_ohlcv(data.make_exchange("archiv"), "X/USDT", "4h", 1000)
-    pd.testing.assert_frame_equal(got, df.iloc[-1002:], check_names=False, check_freq=False,
-                                  check_index_type=False)
+    for bars in (1000, 3):  # auch ein Fenster, fuer das es noch gar keine Monatsdatei gibt
+        got = data.fetch_ohlcv(data.make_exchange("archiv"), "X/USDT", "4h", bars)
+        pd.testing.assert_frame_equal(got, df.iloc[-bars - 2:], check_names=False, check_freq=False,
+                                      check_index_type=False)
 
-    hole = (df.index[-1] - pd.Timedelta("3D")).normalize()  # ein Tag fehlt noch: davor aufhoeren
-    _fake_archive(monkeypatch, {"XUSDT": df[df.index.normalize() != hole]})
-    got = data.fetch_ohlcv(data.make_exchange("archiv"), "X/USDT", "4h", 1000)
-    assert got.index[-1] == hole - pd.Timedelta("4h")
+    for age in (2, 3):  # ein Tag fehlt: zwei Tage auf ihn warten, dann ohne ihn weitermachen
+        hole = df.index[-1].normalize() - pd.Timedelta(days=age - 1)
+        _fake_archive(monkeypatch, {"XUSDT": df[df.index.normalize() != hole]})
+        got = data.fetch_ohlcv(data.make_exchange("archiv"), "X/USDT", "4h", 1000)
+        assert got.index[-1] == (hole - pd.Timedelta("4h") if age == 2 else df.index[-1])
+        assert hole - pd.Timedelta("4h") in got.index and hole not in got.index
 
 
 def test_daily_report_equals_one_long_run(tmp_path, monkeypatch):
@@ -402,7 +412,7 @@ def test_daily_report_equals_one_long_run(tmp_path, monkeypatch):
     until = _fake_archive(monkeypatch, frames)
     end = until["ende"]
     start = f"{end - pd.Timedelta('150D'):%Y-%m-%d}"
-    for back in (150, 119, 118, 0):
+    for back in (151, 150, 119, 118, 0):  # beim ersten Lauf gibt es noch keine Kerze seit dem Start
         until["ende"] = end - pd.Timedelta(days=back)
         daily = report.run(data.make_exchange("archiv"), str(tmp_path / "taeglich"), start)
     once = report.run(data.make_exchange("archiv"), str(tmp_path / "einmal"), start)
@@ -443,20 +453,27 @@ def _archive_bot(tmp_path, monkeypatch, name, end=None):
     return make, frames, until
 
 
-def test_vanished_coin_is_reported_and_sold(tmp_path, monkeypatch):
-    """EOS 2025: umbenannt, das alte Kuerzel liefert nichts mehr. Die Position darf nicht einfrieren."""
+def _holding_bot(tmp_path, monkeypatch, name):
+    """Dasselbe, aber am Abend `last` angehalten, an dem der Coin `sym` eine offene Position hat."""
     make, frames, until = _archive_bot(tmp_path, monkeypatch, "probe")
     make().step()
     t = pd.read_csv(tmp_path / "probe.csv", parse_dates=["entry_time", "exit_time"])
     t["evening"] = t["entry_time"].dt.normalize() + pd.Timedelta("20h")
-    sym, last = t[t["exit_time"] > t["evening"]].iloc[0][["symbol", "evening"]]  # danach ist Schluss
-
-    until["ende"] = last.tz_localize(None).normalize()
-    make = _archive_bot(tmp_path, monkeypatch, "weg", until["ende"])[0]
+    sym, last = t[t["exit_time"] > t["evening"]].iloc[0][["symbol", "evening"]]
+    make, _, until = _archive_bot(tmp_path, monkeypatch, name, last.tz_localize(None).normalize())
     bot = make()
-    assert bot.step() == {}
-    pos, key = bot.engines[sym].pos, sym.replace("/", "")
-    now = _fake_archive(monkeypatch, {**frames, key: frames[key][:last]})
+    assert bot.step() == {} and bot.engines[sym].pos
+    return make, frames, until, sym, last
+
+
+@pytest.mark.parametrize("fate", ["weg", "umgestellt"])
+def test_vanished_coin_is_reported_and_sold(tmp_path, monkeypatch, fate):
+    """EOS 2025: umbenannt, das alte Kuerzel liefert nichts mehr. BNX 2023: umgestellt, es laeuft mit
+    einem Hundertstel des Kurses weiter. Beides ist kein Gewinn oder Verlust, und nichts darf einfrieren."""
+    make, frames, _, sym, last = _holding_bot(tmp_path, monkeypatch, "weg")
+    pos, key = make().engines[sym].pos, sym.replace("/", "")
+    after = frames[key][last + pd.Timedelta("4h"):] / 100
+    now = _fake_archive(monkeypatch, {**frames, key: pd.concat([frames[key][:last], after][:1 if fate == "weg" else 2])})
     seen = []
     for later in (1, 2, 5, 13, 15, 16):
         now["ende"] = last.tz_localize(None).normalize() + pd.Timedelta(days=later)
@@ -494,13 +511,19 @@ def test_account_keeps_the_rules_it_started_with(tmp_path, monkeypatch):
 
 
 def test_crash_while_writing_leaves_no_duplicates(tmp_path, monkeypatch):
+    import json
+
     make, _, until = _archive_bot(tmp_path, monkeypatch, "absturz")
     end = until["ende"]
-    for back in (120, 80, 40, 0):
+    for back in (199, 120, 80, 40, 0):  # nach dem ersten Lauf gibt es noch keinen beendeten Trade
         until["ende"] = end - pd.Timedelta(days=back)
+        if back == 40:  # Stand einer aelteren Version, die ihre Zeilen noch nicht gezaehlt hat
+            state = json.loads((tmp_path / "absturz.json").read_text())
+            del state["lines"]
+            (tmp_path / "absturz.json").write_text(json.dumps(state))
         bot = make()
         with monkeypatch.context() as m:  # Strom weg, bevor der Zustand gespeichert ist
-            m.setattr(type(bot), "_save", lambda self: (_ for _ in ()).throw(OSError("Strom weg")))
+            m.setattr(type(bot), "_write", lambda self, st: (_ for _ in ()).throw(OSError("Strom weg")))
             try:
                 bot.step()
             except OSError:
@@ -510,6 +533,136 @@ def test_crash_while_writing_leaves_no_duplicates(tmp_path, monkeypatch):
     trades, curve = (pd.read_csv(tmp_path / f) for f in ("absturz.csv", "absturz_equity.csv"))
     assert len(trades) >= 5 and not trades.duplicated(["symbol", "entry_time"]).any()
     assert curve["time"].is_unique and abs(trades["equity"].iloc[-1] - bot.acc.equity) < 1e-6
+
+
+def test_missing_archive_day_does_not_sell_the_position(tmp_path, monkeypatch):
+    """Im November 2024 fehlte ein Tag monatelang. Der Coin lebt weiter, also laeuft auch die Position weiter."""
+    make, frames, until = _archive_bot(tmp_path, monkeypatch, "luecke")
+    end = until["ende"]
+    until["ende"] = end - pd.Timedelta("20D")
+    make().step()
+    hole = (end - pd.Timedelta("19D")).tz_localize("UTC")
+    now = _fake_archive(monkeypatch, {s: df[df.index.normalize() != hole] for s, df in frames.items()})
+    for back in (19, 18, 17, 10, 0):
+        now["ende"] = end - pd.Timedelta(days=back)
+        bot = make()
+        assert bot.step() == {}
+        assert bot.last_price["A/USDT"] == frames["AUSDT"]["close"].iloc[-1 - 6 * (back if back < 18 else 20)]
+    assert "delisted" not in (tmp_path / "luecke.csv").read_text()
+
+
+def test_long_pause_does_not_count_as_silence_of_a_coin(tmp_path, monkeypatch):
+    """Antwortet ein Coin direkt vor und direkt nach vier Wochen Pause nicht, ist er deshalb nicht weg."""
+    from ixbot.paper import PaperBot
+
+    make, _, until, sym, _ = _holding_bot(tmp_path, monkeypatch, "pause")
+    begin, load = until["ende"], PaperBot._load_bars
+
+    def no_answer(self, s):
+        if s == sym:
+            raise OSError("keine Antwort")
+        return load(self, s)
+
+    for later in (1, 29):
+        until["ende"] = begin + pd.Timedelta(days=later)
+        with monkeypatch.context() as m:
+            m.setattr(PaperBot, "_load_bars", no_answer)
+            bot = make()
+            assert list(bot.step()) == [sym] and bot.engines[sym].pos
+    assert make().step() == {}
+    assert "delisted" not in (tmp_path / "pause.csv").read_text()
+
+
+def test_catching_up_after_a_very_long_pause(tmp_path, monkeypatch):
+    """200 Tage auf einmal nachholen ergibt dieselben Trades wie in Etappen. Das Kursfenster umfasst
+    hier nur 100 Tage, den aeltesten Kerzen fehlte also sonst der Vorlauf."""
+    make, _, until = _archive_bot(tmp_path, monkeypatch, "etappen")
+    end = until["ende"]
+    for back in range(180, -1, -20):
+        until["ende"] = end - pd.Timedelta(days=back)
+        make().step()
+    _archive_bot(tmp_path, monkeypatch, "einmal")[0]().step()
+    parts, once = (pd.read_csv(tmp_path / f"{n}.csv")[["symbol", "side", "entry_time", "exit_time", "reason"]]
+                   for n in ("etappen", "einmal"))
+    assert len(parts) >= 5 and parts.equals(once)
+
+
+def test_new_account_ignores_coins_that_are_already_dead(tmp_path):
+    """Sonst begaenne das Konto mit der letzten Kerze des toten Coins, also Wochen zu frueh."""
+    df = synth(6000, seed=3)
+
+    class OneDead(FakeExchange):
+        def fetch_ohlcv(self, symbol, tf, since=None, limit=1000):
+            self.df = df.iloc[:4000] if symbol == "TOT/USDT" else df
+            return super().fetch_ohlcv(symbol, tf, 0 if symbol == "TOT/USDT" else since, 4000)
+
+    ex = OneDead(df)
+    bot = _bot(tmp_path, ex, ["A/USDT", "TOT/USDT"], Config(ema_major1=100, ema_major2=200, range_len=400, ema_trail=50))
+    ex.now = df.index[5000] + pd.Timedelta(seconds=5)
+    assert list(bot.step()) == ["TOT/USDT"] and list(bot.last_bar) == ["A/USDT"]
+    assert pd.read_csv(tmp_path / "konto_equity.csv")["time"].tolist() == [f"{df.index[5000]:%Y-%m-%dT%H:%M:%SZ}"]
+
+
+def test_every_account_has_its_own_files(tmp_path):
+    from ixbot.paper import account_files
+
+    assert account_files("4h") == ("paper_4h_state.json", "paper_4h_trades.csv")
+    assert account_files("4h", "zweit.json") == ("zweit.json", "zweit_trades.csv")
+    assert account_files("4h", "zweit.json", "t.csv") == ("zweit.json", "t.csv")
+    for text in ("erstes", "zweites"):  # Reste alter Konten bleiben alle erhalten
+        (tmp_path / "konto.csv").write_text(text)
+        _bot(tmp_path, FakeExchange(synth(10)), ["A/USDT"], Config())
+    assert sorted(f.read_text() for f in tmp_path.glob("*.alt")) == ["erstes", "zweites"]
+
+
+def test_price_refresh_ignores_a_converted_coin(tmp_path):
+    from ixbot.dashboard import Controller
+
+    ctl = Controller("x", ["A/USDT"], "15m", "standard", 10_000.0, "", "")
+    ctl.bot = _bot(tmp_path, FakeExchange(synth(10)), ["A/USDT"], Config())
+    ctl.bot.engines["A/USDT"].pos, ctl.bot.last_price["A/USDT"] = object(), 50.0
+    for seen, kept in ((55.0, 55.0), (0.55, 55.0), (60.0, 60.0)):  # 1 alter Coin = 100 neue
+        ctl._refresh_prices(type("Ex", (), {"fetch_ticker": lambda self, s: {"last": seen}})())
+        assert ctl.bot.last_price["A/USDT"] == kept
+
+
+def test_price_cache_is_complete_and_current(tmp_path, monkeypatch):
+    """Ein Abbruch beim Schreiben hinterlaesst keine halbe Datei. Ein neuer Monat gilt erst einen Tag
+    nach der Bitcoin-Datei, denn manche Coins erscheinen spaeter."""
+    from email.utils import format_datetime
+
+    from ixbot import data
+
+    month = pd.Timestamp.now(tz="UTC").tz_localize(None).to_period("M") - 1
+    age = {"h": 2}
+
+    class Session:
+        def head(self, url, timeout=None):
+            there = str(month) in url
+            when = pd.Timestamp.now(tz="UTC").floor("s") - pd.Timedelta(hours=age["h"])
+            return type("R", (), {"status_code": 200 if there else 404, "raise_for_status": lambda self: None,
+                                  "headers": {"Last-Modified": format_datetime(when.to_pydatetime(), usegmt=True)}})()
+
+    def file(symbol, timeframe, stamp):
+        t = pd.date_range(stamp, periods=50, freq="4h")
+        return pd.DataFrame({"timestamp": t.as_unit("ms").astype("int64"), **dict.fromkeys(data.COLS, 1.0)})
+
+    monkeypatch.setattr(data, "_session", Session)
+    monkeypatch.setattr(data, "_archive_file", file)
+    get = lambda: data.binance_archive("XUSDT", "4h", 3, str(tmp_path))
+    for age["h"], newest in ((2, month - 1), (30, month)):
+        data._newest_month.cache_clear()
+        with monkeypatch.context() as m:
+            m.setattr(data.os, "replace", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+            try:
+                get()
+            except KeyboardInterrupt:
+                pass
+        assert not list(tmp_path.glob(f"*{newest}.csv"))
+        for _ in range(2):  # frisch geladen und aus dem Zwischenspeicher
+            assert str(get().index[-1].tz_localize(None).to_period("M")) == str(newest) and len(get()) == 150
+        assert len(list(tmp_path.glob("*.csv"))) == 1  # der alte Monat ist weggeraeumt
+    data._newest_month.cache_clear()
 
 
 def test_german_numbers():
@@ -603,6 +756,29 @@ def test_shuffled_candles_keep_everything_but_the_order():
     together = lambda x, y: move(x).corr(move(y))
     assert abs(together(shuffle(a, 7), shuffle(b, 7)) - together(a, b)) < 0.01
     assert together(shuffle(a, 7), shuffle(b.iloc[900:], 7)) > 0.5 * together(a, b)  # juengerer Coin
+
+
+def test_shuffled_lead_in_stays_out_of_the_tested_period():
+    """Sonst macht ein wilder Vorlauf die gemischten Kurse unruhiger als die echten."""
+    from ixbot.research import mix
+
+    df = _four_hours(3000, 1)
+    start = df.index[2000]
+    df.iloc[:2000] = df.iloc[:2000] ** 3 / 1e4  # Vorlauf mit dreifachen Ausschlaegen
+    df.iloc[2000:] *= df["close"].iloc[1999] / df["open"].iloc[2000]
+    got, move = mix(df, start, 7), lambda d: np.sort(np.log(d["close"] / d["open"]))
+    assert got.index.equals(df.index) and not np.allclose(got["close"], df["close"])
+    assert np.allclose(move(got[start:]), move(df[start:]))
+    assert np.allclose(got["close"].iloc[[0, 1999, -1]], df["close"].iloc[[0, 1999, -1]])
+
+
+def test_holding_means_buying_once():
+    """Massstab Halten: einmal kaufen und liegen lassen, nicht taeglich umschichten."""
+    from ixbot.research import hold
+
+    nan = np.nan
+    close = pd.DataFrame({"UP": [1, 2, 4, 8.0], "DOWN": [8, 4, 2, 1.0], "LATE": [nan, nan, 5, 10.0], "GONE": [4, 2, nan, nan]})
+    assert np.allclose(hold(close), [1, (2 + 0.5 + 1 + 0.5) / 4, (4 + 0.25 + 1 + 0.5) / 4, (8 + 0.125 + 2 + 0.5) / 4])
 
 
 def test_reissued_coin_counts_as_a_new_one():

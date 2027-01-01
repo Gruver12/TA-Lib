@@ -15,7 +15,7 @@ import pandas as pd
 from . import data
 from .config import Config
 from .dashboard import DEFAULT_SYMBOLS, Controller
-from .paper import (DAY_MS, GONE_DAYS, SILENT_DAYS, PaperBot, default_files, describe_failures,
+from .paper import (DAY_MS, GONE_DAYS, SILENT_DAYS, PaperBot, account_files, describe_failures,
                     hold_btc, log)
 
 
@@ -96,9 +96,9 @@ def page(st: dict, until, missing: dict | None = None, btc: list = ()) -> str:
         lines += [f"**Hinweis:** Diesmal ohne Kurse für {', '.join(short)}. Der nächste Lauf holt das nach.", ""]
     for s, since in missing.items():
         if since is not None:
-            lines += [f"**Achtung:** {s.split('/')[0]} liefert seit {day(since)} keine Kurse mehr, vermutlich "
-                      f"umbenannt oder ausgelistet. Eine offene Position wird {GONE_DAYS} Tage danach zum "
-                      "letzten Kurs verkauft.", ""]
+            lines += [f"**Achtung:** {s.split('/')[0]} liefert seit {day(since)} keine brauchbaren Kurse mehr, "
+                      f"vermutlich umbenannt, umgestellt oder ausgelistet. Eine offene Position wird {GONE_DAYS} "
+                      "Tage danach zum letzten Kurs verkauft.", ""]
     lines += ["| | Stand | Gewinn / Verlust |", "|---|--:|--:|", f"| **Bot** | **{de(total)}** | {change(total)} |"]
     if btc:
         lines.append(f"| zum Vergleich: Bitcoin halten | {de(btc[-1][1])} | {change(btc[-1][1])} |")
@@ -121,7 +121,7 @@ def page(st: dict, until, missing: dict | None = None, btc: list = ()) -> str:
 
 def run(ex, out: str, start: str | None = None, timeframe: str = "4h", equity: float = 10_000.0) -> dict:
     os.makedirs(out, exist_ok=True)
-    state, trades = (os.path.join(out, f) for f in default_files(timeframe))
+    state, trades = (os.path.join(out, f) for f in account_files(timeframe))
     ctl = Controller("", DEFAULT_SYMBOLS, timeframe, "standard", equity, state, trades)
     bot = ctl.bot = PaperBot(ex, DEFAULT_SYMBOLS, timeframe, Config(), equity, state, trades, start)
     failed = bot.step()
@@ -133,9 +133,10 @@ def run(ex, out: str, start: str | None = None, timeframe: str = "4h", equity: f
     total = st["equity"] + st["open_pnl"]
     if bot.live:  # Boerse: bis jetzt
         until = pd.Timestamp.now(tz="UTC")
-        st["curve"].append([until, total])
     else:         # Archiv: bis zum Schluss der letzten Kerze, also gestern Mitternacht
         until = pd.Timestamp(max(bot.last_bar.values()) + bot.tf_ms, unit="ms", tz="UTC") - pd.Timedelta("1min")
+    if bot.live or not st["curve"]:  # am ersten Tag gibt es noch keine Kerze seit dem Start
+        st["curve"].append([until, total])
     lines, btc = [("Bot", "#257de0", st["curve"])], []
     try:
         btc = hold_btc(ex, st["curve"][0][0], st["start_equity"])
@@ -145,10 +146,9 @@ def run(ex, out: str, start: str | None = None, timeframe: str = "4h", equity: f
     now = ex.milliseconds()
     missing = {s: pd.Timestamp(t, unit="ms") if now - t > SILENT_DAYS * DAY_MS else None
                for s, t in bot.silent.items() if s in failed}
-    with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as fh:
-        fh.write(page(st, until, missing, btc))
-    with open(os.path.join(out, "kurve.svg"), "w", encoding="utf-8") as fh:
-        fh.write(chart(lines, st["start_equity"]))
+    for name, text in (("README.md", page(st, until, missing, btc)), ("kurve.svg", chart(lines, st["start_equity"]))):
+        with open(os.path.join(out, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
     log(bot.status())
     return st
 

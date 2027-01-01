@@ -75,9 +75,34 @@ def trim(path: str, lines: int) -> None:
         os.replace(path + ".tmp", path)
 
 
-def default_files(timeframe: str) -> tuple[str, str]:
-    """Je Zeitrahmen ein eigenes Konto, damit sich die Ergebnisse nicht vermischen."""
-    return f"paper_{timeframe}_state.json", f"paper_{timeframe}_trades.csv"
+def to_disk(fh) -> None:
+    """Nicht im Zwischenspeicher lassen: Nach einem Stromausfall waere die Datei sonst leer."""
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
+def append(path: str, header: list, rows: list) -> None:
+    """Zeilen an eine CSV-Datei haengen, eine neue oder leere bekommt zuerst die Kopfzeile."""
+    new = count_lines(path) == 0
+    with open(path, "a", newline="") as fh:
+        csv.writer(fh).writerows(([header] if new else []) + rows)
+        to_disk(fh)
+
+
+def put_aside(path: str) -> str:
+    """Datei umbenennen, ohne eine frueher beiseitegelegte zu ueberschreiben."""
+    k = 1
+    while os.path.exists(f"{path}.{k}.alt"):
+        k += 1
+    os.replace(path, f"{path}.{k}.alt")
+    return f"{path}.{k}.alt"
+
+
+def account_files(timeframe: str, state: str | None = None, trades: str | None = None) -> tuple[str, str]:
+    """Dateien fuer Zustand und Trades. Jeder Zeitrahmen und jeder eigene Name fuer den Zustand
+    (--state) ist ein eigenes Konto, damit sich die Ergebnisse nicht vermischen."""
+    state = state or f"paper_{timeframe}_state.json"
+    return state, trades or os.path.splitext(state)[0].removesuffix("_state") + "_trades.csv"
 
 
 class PaperBot:
@@ -96,7 +121,7 @@ class PaperBot:
             kept = Config.restore(st["config"])
             if kept != cfg:
                 log("Hinweis: Dieses Konto behaelt seine bisherigen Regeln. Neue Regeln brauchen ein "
-                    "neues Konto, also eigene Dateien (--state und --trades).")
+                    "neues Konto, also eine eigene Datei (--state).")
             cfg = kept
         self.ex, self.symbols, self.tf, self.cfg = ex, symbols, timeframe, cfg
         self.state_file, self.trades_file = state_file, trades_file
@@ -118,8 +143,7 @@ class PaperBot:
         else:  # neues Konto: Reste eines anderen nicht mit hineinmischen
             for path in (self.trades_file, self.equity_file):
                 if os.path.exists(path):
-                    os.replace(path, path + ".alt")
-                    log(f"{path} gehoert zu keinem gespeicherten Konto und heisst jetzt {path}.alt")
+                    log(f"{path} gehoert zu keinem gespeicherten Konto und heisst jetzt {put_aside(path)}")
         if start and not self.last_bar:
             self.last_bar = {s: int(pd.Timestamp(start, tz="UTC").timestamp() * 1000) - self.tf_ms
                              for s in symbols}
@@ -130,9 +154,11 @@ class PaperBot:
         self.last_bar = {s: t for s, t in st.get("last_bar", {}).items() if s in self.engines}
         self.last_price = {s: p for s, p in st.get("last_price", {}).items() if s in self.engines}
         self.silent = {s: t for s, t in st.get("silent", {}).items() if s in self.engines}
-        for path, lines in ((self.trades_file, "trades"), (self.equity_file, "equity")):
-            if lines in st.get("lines", {}):
-                trim(path, st["lines"][lines])
+        if "lines" not in st:  # Stand einer aelteren Version: ab jetzt mitzaehlen
+            self._write({**st, "lines": self._lines()})
+        else:
+            trim(self.trades_file, st["lines"]["trades"])
+            trim(self.equity_file, st["lines"]["equity"])
         for s, e in st.get("engines", {}).items():
             if s in self.engines:
                 self.engines[s].restore(e)
@@ -144,26 +170,27 @@ class PaperBot:
                 self.acc.engines.remove(old)
         log(f"Zustand geladen: Konto {self.acc.equity:.2f}")
 
+    def _lines(self) -> dict:
+        return {"trades": count_lines(self.trades_file), "equity": count_lines(self.equity_file)}
+
     def _save(self) -> None:
-        st = {"equity": self.acc.equity, "start_equity": self.start_equity, "config": self.cfg.to_dict(),
-              "last_bar": self.last_bar, "last_price": self.last_price, "silent": self.silent,
-              "lines": {"trades": count_lines(self.trades_file), "equity": count_lines(self.equity_file)},
-              "engines": {s: e.state() for s, e in self.engines.items()}}
+        """Erst Trades und Kurve, zuletzt der Zustand: Bricht es vorher ab, gilt der alte und die
+        Kerzen laufen noch einmal durch."""
+        if self.acc.trades:
+            append(self.trades_file, TRADE_FIELDS, [[t[k] for k in TRADE_FIELDS] for t in self.acc.trades])
+            self.acc.trades.clear()
+        append(self.equity_file, ["time", "equity"], self.curve)
+        self.curve.clear()
+        self._write({"equity": self.acc.equity, "start_equity": self.start_equity, "config": self.cfg.to_dict(),
+                     "last_bar": self.last_bar, "last_price": self.last_price, "silent": self.silent,
+                     "lines": self._lines(), "engines": {s: e.state() for s, e in self.engines.items()}})
+
+    def _write(self, st: dict) -> None:
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(st, fh, indent=1)
+            to_disk(fh)
         os.replace(tmp, self.state_file)
-
-    def _flush_trades(self) -> None:
-        if not self.acc.trades:
-            return
-        new = not os.path.exists(self.trades_file)
-        with open(self.trades_file, "a", newline="") as fh:
-            w = csv.DictWriter(fh, fieldnames=TRADE_FIELDS)
-            if new:
-                w.writeheader()
-            w.writerows(self.acc.trades)
-        self.acc.trades.clear()
 
     def step(self) -> dict[str, str]:
         """Neue abgeschlossene Kerzen aller Coins verarbeiten, in zeitlicher Reihenfolge.
@@ -175,22 +202,24 @@ class PaperBot:
         failed: dict[str, str] = {}
         bars: dict = {}     # Kerzenzeit -> [(Engine, Kerze), ...]
         running: dict = {}  # Symbol -> laufende Kerze (das Archiv liefert keine)
-        now = self.ex.milliseconds()
+        now, newest = self.ex.milliseconds(), max(self.last_bar.values(), default=0)
+        paused = now - newest > SILENT_DAYS * DAY_MS  # der Bot selbst war laenger weg
         for sym in self.symbols:
             try:
                 new, running[sym], end = self._load_bars(sym)
             except Exception as exc:
                 failed[sym] = f"{type(exc).__name__}: {exc}"
                 continue
-            for t, r in new.iterrows():
-                bars.setdefault(t, []).append((self.engines[sym], r.to_dict()))
             self.silent.pop(sym, None)
             if now - end > SILENT_DAYS * DAY_MS:
                 self.silent[sym] = end
                 failed[sym] = f"keine Kurse mehr seit {pd.Timestamp(end, unit='ms'):%d.%m.%Y}"
+                if sym not in self.last_bar:  # schon beim Start des Kontos tot: gar nicht erst handeln
+                    continue
+            for t, r in new.iterrows():
+                bars.setdefault(t, []).append((self.engines[sym], r.to_dict()))
         if not running:  # gar nichts bekommen: eher ein Netzproblem, also nichts anfassen
             return failed
-        newest = max(self.last_bar.values(), default=0)
         for t in sorted(bars):
             for m in process_bar(t, bars[t]):
                 log(m)
@@ -199,11 +228,12 @@ class PaperBot:
                 self.last_price[eng.symbol] = r["close"]
             if t.value // 10**6 > newest:  # sonst holt nur ein ausgefallener Coin alte Kerzen nach
                 self._mark(t)
-        # Umbenannt oder ausgelistet: nach zwei Wochen zum letzten Kurs verkaufen. Fehlen alle Coins,
-        # liegt es an der Boerse und nicht am Coin.
+        # Umbenannt, umgestellt oder ausgelistet: nach zwei Wochen zum letzten Kurs verkaufen. Fehlen
+        # alle Coins, liegt es an der Boerse und nicht am Coin. Antwortet einer nur gleich nach einer
+        # Pause nicht, kann das ein Aussetzer sein: die naechste Pruefung abwarten.
         for sym in failed if len(failed) < len(self.symbols) else ():
-            eng = self.engines[sym]
-            if now - self.silent.setdefault(sym, now) > GONE_DAYS * DAY_MS and eng.pos:
+            eng, gone = self.engines[sym], now - self.silent.setdefault(sym, now) > GONE_DAYS * DAY_MS
+            if eng.pos and gone and (sym in running or not paused):
                 t = pd.Timestamp(self.last_bar[sym] + self.tf_ms, unit="ms", tz="UTC")
                 log(eng.delist(t, self.last_price[sym]))
         self.live = False
@@ -215,24 +245,30 @@ class PaperBot:
             m = self.engines[sym].fill_pending(bar.name, float(bar["open"]))
             if m:
                 log(m)
-        self._flush_trades()
-        self._flush_curve()
-        self._save()  # zuletzt: Bricht es vorher ab, gilt der alte Zustand und alles laeuft noch einmal
+        self._save()
         return failed
 
     def _load_bars(self, sym: str):
         """Kurse holen und auswerten: (neue abgeschlossene Kerzen mit Signalen, laufende Kerze oder
         None, Ende der letzten abgeschlossenen Kerze in ms)."""
-        df = data.fetch_ohlcv(self.ex, sym, self.tf, self.bars)
+        last = self.last_bar.get(sym)
+        # Nach einer Pause entsprechend mehr laden, damit auch die aelteste Kerze vollen Vorlauf hat
+        missed = (self.ex.milliseconds() - last) // self.tf_ms if last else 0
+        df = data.fetch_ohlcv(self.ex, sym, self.tf, self.bars + missed)
         need = min_bars(self.cfg) + 2  # Vorlauf + eine auswertbare + die laufende Kerze
-        if len(df) < need:  # sonst kaeme nie ein Signal, ohne dass man merkt, warum
+        # Wurde der Coin umgestellt (1 alter = 100 neue), endet er hier wie im Backtest mit dem alten
+        # Kurs; der neue zaehlt erst mit genug Vorlauf. Luecken im Archiv trennen dagegen nicht.
+        parts = data.segments(df, need, max_gap="999D")
+        if not parts:  # sonst kaeme nie ein Signal, ohne dass man merkt, warum
             raise ValueError(f"Boerse liefert nur {len(df)} Kerzen, gebraucht werden {need}")
+        closed, running = parts[-1], None
         # Das Archiv kennt nur fertige Kerzen, bei einer Boerse laeuft die letzte noch. Die eigene
         # Uhr entscheidet das bewusst nicht: Geht sie vor, wuerde sonst eine halbe Kerze ausgewertet.
-        closed, running = (df, None) if getattr(self.ex, "only_closed", False) else (df.iloc[:-1], df.iloc[-1])
-        daily = data.fetch_ohlcv(self.ex, sym, "1d", 120) if self.need_daily else None
+        if closed.index[-1] == df.index[-1] and not getattr(self.ex, "only_closed", False):
+            closed, running = closed.iloc[:-1], closed.iloc[-1]
+        daily = (data.fetch_ohlcv(self.ex, sym, "1d", 120 + missed * self.tf_ms // DAY_MS)
+                 if self.need_daily else None)
         f = compute_features(closed, self.cfg, daily)
-        last = self.last_bar.get(sym)
         new = f[f.index.as_unit("ms").astype("int64") > last] if last else f.iloc[-1:]
         return new[ROW_COLS], running, int(closed.index[-1].value // 10**6) + self.tf_ms
 
@@ -251,12 +287,6 @@ class PaperBot:
             self.curve.append([(t + pd.Timedelta(self.tf_ms, "ms")).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                round(self.acc.equity + self.open_pnl(), 2)])
         # sonst fehlt noch ein Kurs (Konto aus einer aelteren Version): keinen falschen Punkt zeichnen
-
-    def _flush_curve(self) -> None:
-        new = not os.path.exists(self.equity_file)
-        with open(self.equity_file, "a", newline="") as fh:
-            csv.writer(fh).writerows(([["time", "equity"]] if new else []) + self.curve)
-        self.curve.clear()
 
     def status(self) -> str:
         parts = [f"Konto {self.acc.equity:.2f}"]
@@ -290,13 +320,12 @@ def main() -> None:
     ap.add_argument("--timeframe", default="4h")
     ap.add_argument("--equity", type=float, default=10_000.0, help="Startkapital (Spielgeld)")
     ap.add_argument("--config")
-    ap.add_argument("--state", help="Standard: paper_<Zeitrahmen>_state.json")
-    ap.add_argument("--trades", help="Standard: paper_<Zeitrahmen>_trades.csv")
+    ap.add_argument("--state", help="Datei des Kontos, Standard: paper_<Zeitrahmen>_state.json")
+    ap.add_argument("--trades", help="Standard: neben der Datei des Kontos, mit der Endung _trades.csv")
     ap.add_argument("--once", action="store_true", help="nur einen Durchlauf, dann beenden")
     a = ap.parse_args()
-    state, trades = default_files(a.timeframe)
-    bot = PaperBot(data.make_exchange(a.exchange), a.symbols, a.timeframe,
-                   Config.load(a.config), a.equity, a.state or state, a.trades or trades)
+    bot = PaperBot(data.make_exchange(a.exchange), a.symbols, a.timeframe, Config.load(a.config),
+                   a.equity, *account_files(a.timeframe, a.state, a.trades))
     if a.once:
         failed = bot.step()
         if failed:

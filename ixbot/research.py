@@ -55,6 +55,18 @@ def shuffle(df: pd.DataFrame, seed: int) -> pd.DataFrame:
     return pd.DataFrame(np.exp(start[:, None] + body), index=df.index, columns=["open", "high", "low", "close"])
 
 
+def mix(df: pd.DataFrame, start, seed: int) -> pd.DataFrame:
+    """Vorlauf und Pruefzeitraum je fuer sich mischen, sonst geraten wilde alte Jahre in ruhige neue."""
+    cut = df.index.searchsorted(start)
+    return pd.concat([shuffle(part, seed) for part in (df[:cut], df[cut:]) if len(part) > 1])
+
+
+def hold(close: pd.DataFrame) -> pd.Series:
+    """Von jedem Coin gleich viel kaufen und liegen lassen. Das Geld fuer spaetere Coins wartet so
+    lange, ausgelistete zaehlen mit ihrem letzten Kurs weiter."""
+    return (close.ffill() / close.bfill().iloc[0]).fillna(1).mean(axis=1)
+
+
 def _prepare(args) -> list[str]:
     """Signale eines Coins einmal berechnen und ablegen (leer: zu wenig Historie)."""
     sym, tf, months, cfg, start, perm, tmp = args
@@ -64,7 +76,7 @@ def _prepare(args) -> list[str]:
         if part.index[-1] < start:
             continue
         if perm:
-            part = shuffle(part, perm)
+            part = mix(part, start, perm)
         name = f"{sym}#{k + 1}" if k else sym
         f = compute_features(part, cfg)[ROW_COLS]
         f[f.index >= start].to_pickle(os.path.join(tmp, name + ".pkl"))
@@ -89,8 +101,7 @@ def _compare(args):
     day = pd.concat({s: pd.read_pickle(os.path.join(tmp, s + ".day")) for s in syms}, axis=1, sort=True).asfreq("1D")
     close, turnover = (day.xs(k, axis=1, level=1) for k in ("close", "turnover"))
     trend, _ = simulate(close, turnover, max(start, close.index[1]))
-    hold = close[close.index >= start].pct_change(fill_method=None).mean(axis=1).fillna(0)
-    return trend[trend.index >= start], (1 + hold).cumprod()
+    return trend[trend.index >= start], hold(close[close.index >= start])
 
 
 def evaluate(res: list, lo, hi) -> dict:
@@ -114,17 +125,21 @@ def evaluate(res: list, lo, hi) -> dict:
     return {k: float(v) if isinstance(v, np.floating) else v for k, v in out.items()}
 
 
+def sharpe(curve: pd.Series) -> float:
+    day = curve.pct_change().dropna()
+    return float(day.mean() / day.std() * np.sqrt(365)) if day.std() > 0 else 0.0
+
+
 def account(name: str, curves: list) -> str:
     """Ein Konto fuer alle Coins: Was waere mit dem Geld passiert? Bei mehreren Gruppen der Median."""
     rows = []
     for c in curves:
-        day = c.pct_change().dropna()
-        month = (1 + day).resample("ME").prod() - 1
+        month = (1 + c.pct_change().dropna()).resample("ME").prod() - 1
         total, years = c.iloc[-1] / c.iloc[0], (c.index[-1] - c.index[0]).days / 365
         rows.append((100 * (total - 1), 100 * (total ** (1 / years) - 1), 100 * (c / c.cummax() - 1).min(),
-                     day.mean() / day.std() * np.sqrt(365), month.mean() / month.std() * np.sqrt(len(month))))
-    ret, year, dd, sharpe, t = np.median(rows, axis=0)
-    return (f"{name:22s} {ret:+7.1f} % ({year:+5.1f} % im Jahr), Rueckgang {dd:6.1f} %, Sharpe {sharpe:5.2f}, "
+                     sharpe(c), month.mean() / month.std() * np.sqrt(len(month))))
+    ret, year, dd, ratio, t = np.median(rows, axis=0)
+    return (f"{name:22s} {ret:+7.1f} % ({year:+5.1f} % im Jahr), Rueckgang {dd:6.1f} %, Sharpe {ratio:5.2f}, "
             f"t-Wert {t:5.2f}, im Plus {sum(r[0] > 0 for r in rows)}/{len(rows)}")
 
 
@@ -190,22 +205,28 @@ def main() -> None:
             if not a.baskets:
                 print(luck(curves[0]))
             if name is None:  # die Vergleiche haengen nicht von den Regeln ab, einmal genuegt
-                trend, hold = zip(*pool.map(_compare, [(g, lo, tmp) for g in groups], chunksize=1))
+                trend, held = zip(*pool.map(_compare, [(g, lo, tmp) for g in groups], chunksize=1))
                 print(account("Trendfolge", trend))
                 if not a.baskets:
                     print(luck(trend[0]))
                 print(account("halb / halb", [half(x, y) for x, y in zip(curves, trend)]))
-                print(account("alle Coins halten", hold))
+                print(account("alle Coins halten", held))
                 btc = data.binance_archive("BTCUSDT", a.timeframe, a.months)["close"]
                 print(account("nur BTC halten", [btc[(btc.index >= lo) & (btc.index < hi)].resample("1D").last()]))
             if a.perms:
-                mixed = [evaluate(trade([[s] for s in prepare(k)]), lo, hi) for k in range(1, a.perms + 1)]
-                real = evaluate(single, lo, hi)
+                def score(own, joint):  # je Trade und auf dem gemeinsamen Konto
+                    e = evaluate(own, lo, hi)
+                    return (e.get("avg_R", 0.0), e.get("avg_R_ohne_beste_1%", 0.0),
+                            np.median([sharpe(c) for _, c, _ in joint]))
+
+                real, mixed = score(single, res), []
+                for k in range(1, a.perms + 1):
+                    prepare(k)
+                    mixed.append(score(trade([[s] for s in syms]), trade(groups)))
                 print(f"Mischtest, {a.perms} Durchlaeufe:")
-                for key in ("avg_R", "avg_R_ohne_beste_1%", "sharpe"):
-                    v = np.array([m.get(key, 0.0) for m in mixed])
-                    p = (1 + (v >= real.get(key, 0.0)).sum()) / (a.perms + 1)
-                    print(f"  {key:20s} echt {real.get(key, 0.0):+.2f}, gemischt im Median {np.median(v):+.2f}, p = {p:.2f}")
+                for label, r, v in zip(("R je Trade", "ohne beste 1 %", "Sharpe Konto"), real, np.array(mixed).T):
+                    print(f"  {label:15s} echt {r:+.2f}, gemischt im Median {np.median(v):+.2f}, "
+                          f"mindestens so gut: {(v >= r).sum()} von {a.perms}, p = {(1 + (v >= r).sum()) / (a.perms + 1):.2f}")
 
 
 if __name__ == "__main__":
