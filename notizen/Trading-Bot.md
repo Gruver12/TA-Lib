@@ -17,7 +17,7 @@ aktualisiert: 2027-01-01
 > - Python-Bot für 20 Krypto-Coins auf 4h-Kerzen, handelt nur mit Spielgeld (Start 10.000).
 > - Regeln sind ein eigener Nachbau der „IXStrategy“ aus dem Guidebook. Standard ist „nur Full“: nur der erste Rücksetzer nach einem Trendwechsel, Long und Short.
 > - Oberfläche im Browser zeigt Kontostand, Chart und offene Positionen.
-> - Läuft auch ohne eigenen Rechner: täglich auf GitHub, Ergebnis als Seite im Branch `paper-stand`. Aktiv erst, wenn der Stand in `main` ist.
+> - Läuft seit 2027-01-01 ohne eigenen Rechner: jeden Morgen auf GitHub, Ergebnis als Seite im Branch `paper-stand`.
 > - **Noch kein Vorteil nachgewiesen, der echtes Geld rechtfertigt.** Der Gewinn hängt an wenigen Ausreißern.
 
 ## Vorgaben
@@ -80,8 +80,7 @@ Nach Kosten (0,05 % Gebühr + 0,02 % Slippage je Seite). R = riskierter Betrag j
 
 ## Nächste Schritte
 
-- [ ] Pull Request mit dem Stand dieser Sitzung nach `main`: wartet auf Freigabe. Erst damit startet der tägliche Lauf auf GitHub.
-- [ ] Nach dem Merge: ersten Lauf von Hand anstoßen (Actions → Paper-Bot) und die Seite prüfen
+- [ ] Ab und zu nachsehen, ob die Seite `paper-stand` jeden Morgen auf den Vortag springt. Wenn nicht: auf GitHub unter Actions → Paper-Bot nachsehen.
 - [ ] Testkonto laufen lassen und erst nach vielen Trades bewerten, nicht nach einzelnen Wochen
 - [ ] Neue Regelideen immer zuerst auf der breiten Coin-Liste prüfen, Hürde vorher festlegen
 
@@ -101,3 +100,4 @@ Nach Kosten (0,05 % Gebühr + 0,02 % Slippage je Seite). R = riskierter Betrag j
 - **2027-01-01** Auftrag in der alten Sitzung: Oberfläche per Pull Request mergen. Der Lauf wurde dort abgebrochen; die ungesicherten Korrekturen (Binance nur Spot, Fehler je Coin, kein Doppelstart, eigene Python-Umgebung) sind hier übernommen und getestet.
 - **2027-01-01** Neue Sitzung, Auftrag: hier weitermachen und jeden relevanten Prompt in dieser Notiz festhalten. Breiter Test gebaut, Standard auf „nur Full“ 4h umgestellt, Kontogrenze ergänzt, Bot und Backtest laufen jetzt in derselben Reihenfolge.
 - **2027-01-01** `start.bat` mit Windows-Python unter Wine geprüft (nicht auf echtem Windows) und robuster gemacht: ohne Python kommt eine klare Meldung, der erste und der zweite Start klappen. Täglichen Lauf über GitHub samt Statusseite gebaut und komplett nachgespielt: erster Lauf, Wiederholung und elf Tage Pause ergeben bis auf Cents dasselbe Konto.
+- **2027-01-01** Freigabe erhalten: Stand nach `main` übernommen (PR 3). Damit ist der tägliche Lauf auf GitHub eingeschaltet, und neue Sitzungen kennen diese Notiz.
