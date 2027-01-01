@@ -384,7 +384,8 @@ def test_daily_report_equals_one_long_run(tmp_path, monkeypatch):
     total = once["equity"] + once["open_pnl"]
     text = (tmp_path / "einmal" / "README.md").read_text(encoding="utf-8")
     assert f"Stand {end:%d.%m.%Y}" in text and f"**{report.de(total)}**" in text
-    assert all(p["symbol"] in text for p in once["positions"])
+    for p in once["positions"]:
+        assert f"| {p['symbol'].split('/')[0]} | {p['side'].capitalize()} | {report.de(p['open_pnl'], sign=True)} |" in text
     svg = ET.parse(tmp_path / "einmal" / "kurve.svg").getroot()
     assert [t.text for t in svg.iter("{http://www.w3.org/2000/svg}text")][-1] == report.de(total, 0)
 

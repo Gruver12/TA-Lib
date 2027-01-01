@@ -78,12 +78,13 @@ def page(st: dict, until, missing: list = ()) -> str:
               "![Kontostand im Verlauf, gestrichelt das Startkapital](kurve.svg)", "",
               "## Offene Positionen", ""]
     if st["positions"]:
-        lines += ["| Coin | Richtung | Seit | Einstieg | Kurs | Stop | Offen |",
-                  "|---|---|---|--:|--:|--:|--:|"]
+        # Das Wichtigste nach links: Am Handy ist nur der Anfang der Tabelle zu sehen
+        lines += ["| Coin | Richtung | Offen | Einstieg | Kurs | Stop | Seit |",
+                  "|---|---|--:|--:|--:|--:|---|"]
         for p in st["positions"]:
-            lines.append(f"| {p['symbol']} | {p['side'].capitalize()} | {day(p['entry_time'])} "
-                         f"| {num(p['entry'])} | {num(p['price'])} | {num(p['stop'])} "
-                         f"| {de(p['open_pnl'], sign=True)} |")
+            lines.append(f"| {p['symbol'].split('/')[0]} | {p['side'].capitalize()} "
+                         f"| {de(p['open_pnl'], sign=True)} | {num(p['entry'])} | {num(p['price'])} "
+                         f"| {num(p['stop'])} | {day(p['entry_time'])} |")
     else:
         lines.append("Keine offene Position. Einstiege sind selten, oft vergehen Tage bis Wochen.")
     return "\n".join(lines) + "\n"
