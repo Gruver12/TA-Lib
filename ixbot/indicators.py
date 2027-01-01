@@ -48,8 +48,10 @@ def supertrend(df: pd.DataFrame, period: int, mult: float):
 
 
 def wma(s: pd.Series, n: int) -> pd.Series:
-    w = np.arange(1, n + 1, dtype=float)
-    return s.rolling(n).apply(lambda x: np.dot(x, w) / w.sum(), raw=True)
+    w, out = np.arange(n, 0, -1, dtype=float), np.full(len(s), np.nan)
+    if len(s) >= n:
+        out[n - 1:] = np.convolve(s.to_numpy(dtype=float), w, "valid") / w.sum()
+    return pd.Series(out, index=s.index)
 
 
 def hma(s: pd.Series, n: int) -> pd.Series:

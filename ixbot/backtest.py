@@ -8,7 +8,7 @@ import pandas as pd
 
 from .config import Config
 from .engine import Account, Engine, process_bar
-from .strategy import compute_features
+from .strategy import compute_features, min_bars
 
 ROW_COLS = ["open", "high", "low", "close", "atr", "st_line", "st_dir", "ema_trail",
             "major_hi", "major_lo", "sig", "kind", "sig_stop"]
@@ -48,6 +48,11 @@ def run_portfolio(frames: dict, cfg: Config, equity: float = 10_000.0, start=Non
     has_bar = [~np.isnan(a[:, 0]) for a in arrs]
     has_sig = [b & (a[:, ROW_COLS.index("sig")] != 0) for a, b in zip(arrs, has_bar)]
     close = ROW_COLS.index("close")
+    # Endet ein Coin deutlich vor den anderen, wurde er ausgelistet: {letzte Kerze: [Coin, ...]}
+    gone: dict = {}
+    for k, f in enumerate(feats):
+        if idx[-1] - f.index[-1] > pd.Timedelta("3D"):
+            gone.setdefault(int(idx.searchsorted(f.index[-1])), []).append(k)
     last = [0.0] * len(engines)
     first = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start)))
     curve, n_open = np.full(len(idx), float(equity)), np.zeros(len(idx), dtype=int)
@@ -56,6 +61,8 @@ def run_portfolio(frames: dict, cfg: Config, equity: float = 10_000.0, start=Non
                 if has_bar[k][i] and (e.pos or e.pending or has_sig[k][i])]
         if rows:
             process_bar(idx[i], rows)
+        for k in gone.get(i, ()):
+            engines[k].delist(idx[i], arrs[k][i, close])
         curve[i] = acc.equity
         for k, e in enumerate(engines):
             if e.pos:
@@ -81,7 +88,7 @@ def summarize(trades: pd.DataFrame, curve: pd.Series) -> dict:
         "return_%": round(100 * (curve.iloc[-1] / curve.iloc[0] - 1), 1),
         "max_drawdown_%": round(dd, 1),
     })
-    return out
+    return {k: float(v) if isinstance(v, np.floating) else v for k, v in out.items()}
 
 
 def report(trades: pd.DataFrame, curve: pd.Series, df: pd.DataFrame) -> str:
@@ -110,7 +117,10 @@ def main() -> None:
     a = ap.parse_args()
     cfg = Config.load(a.config)
     df = data.load_csv(a.csv) if a.csv else data.binance_archive(a.symbol, a.timeframe, a.months)
-    trades, curve = run_backtest(df, cfg, a.equity, a.symbol)
+    if len(df) <= min_bars(cfg) + 1:
+        raise SystemExit(f"Zu wenig Kerzen: {len(df)}, allein der Vorlauf braucht {min_bars(cfg)}. Mehr --months laden.")
+    # Erst nach dem Vorlauf kann der Bot handeln, erst ab da ist auch der Vergleich mit Halten fair
+    trades, curve = run_backtest(df, cfg, a.equity, a.symbol, start=df.index[min_bars(cfg)])
     print(report(trades, curve, df))
     if a.out:
         trades.to_csv(a.out, index=False)
