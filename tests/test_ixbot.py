@@ -119,7 +119,7 @@ def test_dashboard_api(tmp_path):
     import urllib.error
     import urllib.request
 
-    from ixbot.dashboard import Controller, serve
+    from ixbot.dashboard import Controller, is_running, serve
 
     ctl = Controller("binance", ["BTC/USDT"], "1h", "standard", 10_000.0,
                      str(tmp_path / "s.json"), str(tmp_path / "t.csv"),
@@ -131,6 +131,7 @@ def test_dashboard_api(tmp_path):
         st = json.load(urllib.request.urlopen(base + "/api/status"))
         assert st["equity"] == 10_000 and not st["running"] and st["trades"] == []
         assert b"ixbot" in urllib.request.urlopen(base + "/").read()
+        assert is_running(srv.server_address[1])  # ein zweiter Start erkennt den laufenden Bot
 
         def post(path, body, headers):
             req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers=headers)
@@ -155,3 +156,75 @@ def test_dashboard_api(tmp_path):
         assert not ctl.running
     finally:
         srv.shutdown()
+        srv.server_close()
+    assert not is_running(srv.server_address[1])
+
+
+def _bot(tmp_path, ex, symbols, cfg):
+    from ixbot.paper import PaperBot
+
+    return PaperBot(ex, symbols, "15m", cfg, 10_000.0,
+                    str(tmp_path / "s.json"), str(tmp_path / "t.csv"))
+
+
+def test_one_failing_coin_does_not_stop_the_others(tmp_path):
+    class OneBadCoin(FakeExchange):
+        bad = True
+
+        def fetch_ohlcv(self, symbol, tf, since=None, limit=1000):
+            if self.bad and symbol == "BAD/USDT":
+                raise RuntimeError("kein solcher Markt")
+            return super().fetch_ohlcv(symbol, tf, since, limit)
+
+    ex = OneBadCoin(synth(2100, seed=3))
+    cfg = Config(ema_major1=100, ema_major2=200, range_len=400, ema_trail=50)
+    bot = _bot(tmp_path, ex, ["A/USDT", "BAD/USDT", "C/USDT"], cfg)
+    ex.now = ex.df.index[2000] + pd.Timedelta(seconds=5)
+    assert list(bot.step()) == ["BAD/USDT"]
+    assert set(bot.last_bar) == {"A/USDT", "C/USDT"}
+    assert len(pd.read_csv(tmp_path / "s_equity.csv")) == 1  # Kurve laeuft trotzdem weiter
+    ex.bad, ex.now = False, ex.df.index[2001] + pd.Timedelta(seconds=5)
+    assert bot.step() == {}
+    assert len(set(bot.last_bar.values())) == 1  # alle wieder auf demselben Stand
+
+
+def test_too_short_history_is_reported(tmp_path):
+    """Manche Boersen liefern nur wenige Kerzen; das darf nicht still zu null Trades fuehren."""
+    ex = FakeExchange(synth(720))
+    ex.now = ex.df.index[-1]
+    failed = _bot(tmp_path, ex, ["X/USDT"], Config()).step()
+    assert "nur 720 Kerzen" in failed["X/USDT"]
+
+
+def test_dashboard_retries_soon_when_exchange_is_down(tmp_path):
+    import time
+
+    from ixbot.dashboard import Controller
+
+    class Down(FakeExchange):
+        def parse_timeframe(self, tf):
+            return 14_400
+
+        def fetch_ohlcv(self, *args, **kwargs):
+            raise RuntimeError("kein Netz")
+
+    ctl = Controller("binance", ["A/USDT", "B/USDT"], "4h", "standard", 10_000.0,
+                     str(tmp_path / "s.json"), str(tmp_path / "t.csv"),
+                     exchange_factory=lambda name: Down(synth(10)))
+    ctl.start()
+    for _ in range(50):
+        if ctl.next_check:
+            break
+        time.sleep(0.1)
+    assert ctl.error.startswith("2 von 2 Coins ausgelassen (alle)")
+    assert 0 < ctl.next_check - ctl.last_check <= 60
+    ctl.stop()
+    ctl.thread.join(5)
+    assert not ctl.running
+
+
+def test_binance_loads_spot_markets_only():
+    """Gesperrte Futures-Adressen duerfen den Spot-Abruf nicht verhindern."""
+    from ixbot import data
+
+    assert data.make_exchange("binance").options["fetchMarkets"]["types"] == ["spot"]

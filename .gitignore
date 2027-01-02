@@ -5,3 +5,4 @@ paper_state.json
 paper_trades.csv
 *_equity.csv
 *.tmp
+.venv/

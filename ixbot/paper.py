@@ -19,11 +19,11 @@ from . import data
 from .backtest import ROW_COLS
 from .config import Config
 from .engine import Account, Engine
-from .strategy import compute_features
+from .strategy import compute_features, min_bars
 
 TRADE_FIELDS = ["symbol", "side", "kind", "entry_time", "exit_time", "entry", "exit",
                 "qty", "pnl", "r", "reason", "equity"]
-
+RETRY_S = 60  # Wartezeit, wenn die Boerse gar nicht erreichbar war
 
 LOG_LINES: deque = deque(maxlen=200)  # fuer die Oberflaeche (ixbot.dashboard)
 
@@ -32,6 +32,12 @@ def log(msg: str) -> None:
     line = f"[{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S}] {msg}"
     LOG_LINES.append(line)
     print(line, flush=True)
+
+
+def describe_failures(failed: dict[str, str], total: int) -> str:
+    """Eine Zeile fuer Protokoll und Oberflaeche."""
+    names = "alle" if len(failed) == total else ", ".join(failed)
+    return f"{len(failed)} von {total} Coins ausgelassen ({names}): {next(iter(failed.values()))}"
 
 
 class PaperBot:
@@ -81,31 +87,47 @@ class PaperBot:
             w.writerows(self.acc.trades)
         self.acc.trades.clear()
 
-    def step(self) -> None:
-        """Alle Symbole pruefen; neue abgeschlossene Kerzen verarbeiten."""
+    def step(self) -> dict[str, str]:
+        """Alle Symbole pruefen; neue abgeschlossene Kerzen verarbeiten.
+
+        Ein Fehler bei einem Coin haelt die anderen nicht auf; seine Kerzen werden bei der
+        naechsten Pruefung nachgeholt. Gibt {Symbol: Fehlertext} zurueck.
+        """
+        failed: dict[str, str] = {}
         for sym in self.symbols:
-            eng = self.engines[sym]
-            df = data.fetch_ohlcv(self.ex, sym, self.tf, self.bars)
-            daily = data.fetch_ohlcv(self.ex, sym, "1d", 120) if self.cfg.use_daily_filter else None
-            forming, closed = df.iloc[-1], df.iloc[:-1]
-            self.last_price[sym] = float(forming["close"])
-            f = compute_features(closed, self.cfg, daily)
-            last = self.last_bar.get(sym)
-            new = f[f.index.as_unit("ms").astype("int64") > last] if last else f.iloc[-1:]
-            for t, r in new[ROW_COLS].iterrows():
-                # Signal der Vorkerze wird zum Open dieser Kerze gefuellt
-                m = eng.fill_pending(t, r["open"])
-                if m:
-                    log(m)
-                for m in eng.on_bar(t, r.to_dict()):
-                    log(m)
-                self.last_bar[sym] = int(t.value // 10**6)
-            m = eng.fill_pending(df.index[-1], float(forming["open"]))
+            try:
+                self._step_symbol(sym)
+            except Exception as exc:
+                failed[sym] = f"{type(exc).__name__}: {exc}"
+        if len(failed) < len(self.symbols):
+            self._snapshot()
+        return failed
+
+    def _step_symbol(self, sym: str) -> None:
+        eng = self.engines[sym]
+        df = data.fetch_ohlcv(self.ex, sym, self.tf, self.bars)
+        need = min_bars(self.cfg) + 2  # Vorlauf + eine auswertbare + die laufende Kerze
+        if len(df) < need:  # sonst kaeme nie ein Signal, ohne dass man merkt, warum
+            raise ValueError(f"Boerse liefert nur {len(df)} Kerzen, gebraucht werden {need}")
+        daily = data.fetch_ohlcv(self.ex, sym, "1d", 120) if self.cfg.use_daily_filter else None
+        forming, closed = df.iloc[-1], df.iloc[:-1]
+        self.last_price[sym] = float(forming["close"])
+        f = compute_features(closed, self.cfg, daily)
+        last = self.last_bar.get(sym)
+        new = f[f.index.as_unit("ms").astype("int64") > last] if last else f.iloc[-1:]
+        for t, r in new[ROW_COLS].iterrows():
+            # Signal der Vorkerze wird zum Open dieser Kerze gefuellt
+            m = eng.fill_pending(t, r["open"])
             if m:
                 log(m)
-            self._flush_trades()
-            self._save()
-        self._snapshot()
+            for m in eng.on_bar(t, r.to_dict()):
+                log(m)
+            self.last_bar[sym] = int(t.value // 10**6)
+        m = eng.fill_pending(df.index[-1], float(forming["open"]))
+        if m:
+            log(m)
+        self._flush_trades()
+        self._save()
 
     def open_pnl(self) -> float:
         """Unrealisierter Gewinn/Verlust aller offenen Positionen zum letzten Kurs."""
@@ -118,6 +140,8 @@ class PaperBot:
 
     def _snapshot(self) -> None:
         """Kontostand inkl. offener Positionen fuer die Verlaufskurve festhalten."""
+        if any(e.pos and s not in self.last_price for s, e in self.engines.items()):
+            return  # nach einem Neustart fehlt noch ein Kurs: keinen falschen Punkt zeichnen
         new = not os.path.exists(self.equity_file)
         with open(self.equity_file, "a", newline="") as fh:
             w = csv.writer(fh)
@@ -139,19 +163,21 @@ class PaperBot:
         tf_s = self.ex.parse_timeframe(self.tf)
         log(f"Paper-Bot gestartet: {self.symbols} {self.tf} | {self.status()}")
         while True:
+            failed: dict[str, str] = {}
             try:
-                self.step()
+                failed = self.step()
+                if failed:
+                    log("Fehler: " + describe_failures(failed, len(self.symbols)))
                 log(self.status())
-            except KeyboardInterrupt:
-                raise
-            except Exception as exc:  # Netzfehler o.ae.: weiterlaufen
+            except Exception as exc:  # z. B. Datei nicht schreibbar: weiterlaufen
                 log(f"Fehler: {type(exc).__name__}: {exc}")
-            time.sleep(tf_s - time.time() % tf_s + 5)  # kurz nach Kerzenschluss
+            wait = tf_s - time.time() % tf_s + 5  # kurz nach Kerzenschluss
+            time.sleep(min(wait, RETRY_S) if len(failed) == len(self.symbols) else wait)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="IXStrategy Paper-Trading")
-    ap.add_argument("--exchange", default="binance", help="ccxt-Name, z.B. binance, bybit, kraken")
+    ap.add_argument("--exchange", default="binance", help="ccxt-Name, z.B. binance, bybit, okx")
     ap.add_argument("--symbols", nargs="+", default=["BTC/USDT"])
     ap.add_argument("--timeframe", default="1h")
     ap.add_argument("--equity", type=float, default=10_000.0, help="Startkapital (Spielgeld)")
@@ -163,7 +189,9 @@ def main() -> None:
     bot = PaperBot(data.make_exchange(a.exchange), a.symbols, a.timeframe,
                    Config.load(a.config), a.equity, a.state, a.trades)
     if a.once:
-        bot.step()
+        failed = bot.step()
+        if failed:
+            log("Fehler: " + describe_failures(failed, len(a.symbols)))
         log(bot.status())
     else:
         try:

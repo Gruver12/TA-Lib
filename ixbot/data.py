@@ -66,7 +66,12 @@ def binance_archive(symbol: str, timeframe: str, months: int, cache_dir: str = "
 def make_exchange(name: str):
     import ccxt
 
-    return getattr(ccxt, name)({"enableRateLimit": True})
+    opts: dict = {"enableRateLimit": True}
+    if name == "binance":
+        # ccxt laedt sonst auch die Futures-Maerkte mit. Die sind in manchen Laendern gesperrt,
+        # und dann scheitert der ganze Abruf, obwohl der Bot nur Spot-Kurse braucht.
+        opts["options"] = {"fetchMarkets": {"types": ["spot"]}}
+    return getattr(ccxt, name)(opts)
 
 
 def fetch_ohlcv(ex, symbol: str, timeframe: str, bars: int) -> pd.DataFrame:

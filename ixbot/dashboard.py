@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import argparse
 import csv
+import http.client
 import json
 import os
 import threading
 import time
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import data
 from .config import Config
-from .paper import LOG_LINES, PaperBot, log
+from .paper import LOG_LINES, RETRY_S, PaperBot, describe_failures, log
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRESETS = {"standard": None,
@@ -93,20 +95,25 @@ class Controller:
                 break
             except Exception as exc:
                 self.error = f"{type(exc).__name__}: {exc}"
-                log(f"Start fehlgeschlagen, neuer Versuch in 60 s: {self.error}")
-                if self._evt.wait(60) and self._stop:
+                log(f"Start fehlgeschlagen, neuer Versuch in {RETRY_S} s: {self.error}")
+                if self._evt.wait(RETRY_S) and self._stop:
                     return
                 self._evt.clear()
         log(f"Bot gestartet: {', '.join(s['symbols'])} auf {s['timeframe']}")
+        total = len(s["symbols"])
         while not self._stop:
+            failed: dict[str, str] = {}
             try:
-                self.bot.step()
-                self.error = None
+                failed = self.bot.step()
+                self.error = describe_failures(failed, total) if failed else None
             except Exception as exc:
                 self.error = f"{type(exc).__name__}: {exc}"
+            if self.error:
                 log(f"Fehler: {self.error}")
             self.last_check = time.time()
             self.next_check = self.last_check - self.last_check % tf_s + tf_s + 5
+            if len(failed) == total:  # Boerse nicht erreichbar: nicht bis zur naechsten Kerze warten
+                self.next_check = min(self.next_check, self.last_check + RETRY_S)
             self._evt.clear()
             while not self._stop and time.time() < self.next_check:
                 if self._evt.wait(min(60.0, max(0.5, self.next_check - time.time()))):
@@ -152,8 +159,10 @@ class Controller:
 
     def status(self) -> dict:
         trades = self._trades()
-        st = self._saved_state()
         bot = self.bot
+        # Die Datei nur lesen, solange kein Bot laeuft: Unter Windows koennte er sie sonst
+        # nicht ersetzen, waehrend die Seite sie gerade offen hat.
+        st = {} if bot else self._saved_state()
         equity = bot.acc.equity if bot else st.get("equity", self.equity)
         start = bot.start_equity if bot else st.get("start_equity", self.equity)
         positions = []
@@ -232,8 +241,24 @@ def make_handler(ctl: Controller):
     return Handler
 
 
-def serve(ctl: Controller, port: int) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(ctl))
+class Server(ThreadingHTTPServer):
+    # Unter Windows liesse diese Option zwei Programme gleichzeitig auf denselben Port
+    allow_reuse_address = os.name != "nt"
+
+
+def serve(ctl: Controller, port: int) -> Server:
+    return Server(("127.0.0.1", port), make_handler(ctl))
+
+
+def is_running(port: int) -> bool:
+    """Antwortet auf diesem Port schon eine ixbot-Oberflaeche?"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/status", timeout=3) as r:
+            st = json.load(r)
+        return isinstance(st, dict) and "start_equity" in st
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
 
 
 def main() -> None:
@@ -249,9 +274,19 @@ def main() -> None:
     ap.add_argument("--no-autostart", action="store_true", help="Bot nicht sofort starten")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
-    ctl = Controller(a.exchange, a.symbols, a.timeframe, a.preset, a.equity, a.state, a.trades)
-    srv = serve(ctl, a.port)
     url = f"http://127.0.0.1:{a.port}"
+    if is_running(a.port):
+        # z. B. start.bat ein zweites Mal geoeffnet. Zwei Bots auf denselben Dateien wuerden
+        # sich gegenseitig den Kontostand ueberschreiben, also nur die Seite zeigen.
+        print(f"Der Bot laeuft bereits: {url}", flush=True)
+        if not a.no_browser:
+            webbrowser.open(url)
+        return
+    ctl = Controller(a.exchange, a.symbols, a.timeframe, a.preset, a.equity, a.state, a.trades)
+    try:
+        srv = serve(ctl, a.port)
+    except OSError as exc:
+        raise SystemExit(f"Port {a.port} ist belegt ({exc}). Mit --port eine andere Nummer waehlen.")
     print(f"Oberflaeche laeuft auf {url}  (Beenden mit Strg+C)", flush=True)
     if not a.no_autostart:
         ctl.start()
